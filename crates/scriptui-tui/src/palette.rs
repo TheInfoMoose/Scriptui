@@ -357,8 +357,14 @@ pub fn handle_palette_key(
                         state.status_message = Some(format!("Theme: {name}"));
                     }
                     PaletteItemKind::Locale(loc) => {
-                        state.switch_spell_locale(&loc, dict_dirs)?;
-                        state.status_message = Some(format!("Spell locale: {loc}"));
+                        let prev_status = state.status_message.take();
+                        if let Err(err) = state.switch_spell_locale(&loc, dict_dirs) {
+                            state.status_message = prev_status;
+                            return Err(err);
+                        }
+                        if state.status_message.is_none() {
+                            state.status_message = Some(format!("Spell locale: {loc}"));
+                        }
                     }
                     PaletteItemKind::ToggleIndentStyle => {
                         state.toggle_indent_style();
@@ -544,5 +550,78 @@ mod tests {
 
         assert_eq!(state.palette.query, query);
         assert_eq!(entries[0].label, label);
+    }
+
+    #[test]
+    fn palette_locale_switch_preserves_personal_dict_load_warning_and_sets_status_on_clean_switch()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("personal.dic"), [0xFF, 0xFE, 0x00]).unwrap();
+        let dict_dirs = vec![dir.path().to_path_buf()];
+
+        let config = AppConfig {
+            spell_enabled: false,
+            ..AppConfig::default()
+        };
+        let mut state = EditorState::new_with_dirs(config, &[], &dict_dirs).unwrap();
+        state.overlay = OverlayMode::CommandPalette;
+        let entries = vec![PaletteEntry {
+            id: "spell.locale.en_US".to_string(),
+            label: "Spell Locale: en_US".to_string(),
+            kind: PaletteItemKind::Locale("en_US".to_string()),
+        }];
+
+        let handled = handle_palette_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &dict_dirs,
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(state.config.spell_locale, "en_US");
+        let status = state
+            .status_message
+            .as_deref()
+            .expect("expected personal.dic load warning status message");
+        assert!(
+            status.contains("Personal dictionary") && status.contains("could not be loaded"),
+            "unexpected status message: {status:?}"
+        );
+
+        let mut clean_state = EditorState::new(AppConfig::default()).unwrap();
+        clean_state.overlay = OverlayMode::CommandPalette;
+        clean_state.status_message = Some("Saved".to_string());
+        let handled = handle_palette_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut clean_state,
+            &entries,
+            &[],
+            &[],
+        )
+        .unwrap();
+        assert!(handled);
+        assert_eq!(
+            clean_state.status_message.as_deref(),
+            Some("Spell locale: en_US")
+        );
+
+        let bad_entries = vec![PaletteEntry {
+            id: "spell.locale.missing".to_string(),
+            label: "Spell Locale: missing".to_string(),
+            kind: PaletteItemKind::Locale("zz_ZZ".to_string()),
+        }];
+        clean_state.overlay = OverlayMode::CommandPalette;
+        clean_state.status_message = Some("Prior status".to_string());
+        let err = handle_palette_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            &mut clean_state,
+            &bad_entries,
+            &[],
+            &[],
+        );
+        assert!(err.is_err());
+        assert_eq!(clean_state.status_message.as_deref(), Some("Prior status"));
     }
 }
