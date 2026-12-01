@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 19):** Unblock the workspace test gate by caching `WrappedLayout` and eliminating per-frame analysis clones (`BUG-0048`), then land all deferred Phase 18 fixes: `BUG-0044` (closed fenced code blocks inside blockquotes and indented list items), `BUG-0047` (paragraph-continuation reference-link heuristic and `NodeValue::Image` autolink cursor), `BUG-0045` (`switch_spell_locale` loading `personal.dic` after `spell_enabled = false` startup), `TASK-0090` (non-empty diagnostic assertion in `spell.rs`), and `BUG-0046` (C0/C1 control-character sanitization in `find_bar.rs` and `palette.rs`).
+**Phase goal (Phase 20):** Resolve all three Phase 19 review follow-ups before the `v0.1.0` release cut: validate cache freshness in `cached_active_analysis` / `cached_wrapped_layout` and clear `layout_cache` on buffer transitions (`BUG-0049`), preserve `personal.dic` load-error warnings on Command Palette locale switch (`BUG-0050`), and handle CommonMark 4-column tab stops in `markdown.rs` closing-fence detection (`BUG-0051`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,10 +28,9 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 19A** | `/goal` | core,tui | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-tui/src/viewport.rs`, `crates/scriptui-tui/src/app.rs`, `crates/scriptui-tui/tests/tui_integration.rs` | — |
-| 2 | **STEP 19B** | `/goal` | core | `crates/scriptui-core/src/markdown.rs` | — |
-| 3 | **STEP 19C** | `/goal` | core | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-core/src/spell.rs` | — |
-| 4 | **STEP 19D** | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs`, `crates/scriptui-tui/src/palette.rs` | — |
+| 1 | **STEP 20A** | `/goal` | core | `crates/scriptui-core/src/editor.rs` | — |
+| 2 | **STEP 20B** | `/goal` | tui | `crates/scriptui-tui/src/palette.rs` | — |
+| 3 | **STEP 20C** | `/goal` | core | `crates/scriptui-core/src/markdown.rs` | — |
 
 ### Completed
 
@@ -109,6 +108,10 @@
 | **STEP 17C** | Done (`0e34d8f`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs`, `crates/scriptui-tui/src/preview_pane.rs`, `crates/scriptui-tui/src/modals.rs` |
 | **STEP 17D** | Done (`35aeb39`) | `/goal` | core | `crates/scriptui-core/src/markdown.rs` |
 | **STEP 17E** | Done (`e8fe6b6`) | `/goal` | core | `crates/scriptui-core/src/spell.rs`, `crates/scriptui-core/src/editor.rs` |
+| **STEP 19A** | Done (`ca06b36`) | `/goal` | core,tui | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-tui/src/viewport.rs`, `crates/scriptui-tui/src/app.rs`, `crates/scriptui-tui/tests/tui_integration.rs` |
+| **STEP 19B** | Done (`13c7725`) | `/goal` | core | `crates/scriptui-core/src/markdown.rs` |
+| **STEP 19C** | Done (`8b3eeb7`) | `/goal` | core | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-core/src/spell.rs` |
+| **STEP 19D** | Done (`bf2021c`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs`, `crates/scriptui-tui/src/palette.rs` |
 
 ### Future phases
 
@@ -2495,6 +2498,153 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn find_bar_sanitizes_control_chars_at_standard_and_narrow_widths\b' crates/scriptui-tui/src/find_bar.rs && grep -qE 'fn palette_sanitizes_control_chars_in_query_and_labels_at_standard_and_narrow_widths\b' crates/scriptui-tui/src/palette.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 20 Step Blocks
+
+### STEP 20A: Validate Cache Freshness in `cached_active_analysis` / `cached_wrapped_layout` & Clear `layout_cache` on Buffer Transitions (`BUG-0049`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 20A: Validate freshness in EditorState::cached_active_analysis and cached_wrapped_layout and clear layout_cache on buffer create, switch, and close transitions (Advances: BUG-0049).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/editor.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/editor.rs:351-460 (active_analysis, cached_active_analysis, active_wrapped_layout, cached_wrapped_layout, open_file)
+  - crates/scriptui-core/src/editor.rs:703-770 (confirm_dirty_action, dispatch buffer transitions)
+  - crates/scriptui-tui/src/viewport.rs:123-196 (callers of cached_wrapped_layout and cached_active_analysis)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change the public signatures of `cached_active_analysis`, `cached_wrapped_layout`, `active_analysis`, `active_wrapped_layout`, or `invalidate_analysis_cache`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Public cache getters `EditorState::cached_active_analysis()` and `EditorState::cached_wrapped_layout()` never return stale data after edits, spell changes, or buffer switches, and `layout_cache` is released immediately on buffer create, switch, and close transitions.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/editor.rs` (`EditorState::cached_active_analysis`):
+     - Return `Some((&cache.gfm, cache.spell_diagnostics.as_slice()))` only when `self.analysis_cache` matches the active buffer's `doc_id`, `buffer_index`, `doc_revision`, and `self.spell_revision`; otherwise return `None`.
+  2. `crates/scriptui-core/src/editor.rs` (`EditorState::cached_wrapped_layout`):
+     - Return `Some(&cache.layout)` only when `self.layout_cache` matches the active buffer's `doc_id`, `buffer_index`, and `doc_revision`; otherwise return `None`.
+  3. `crates/scriptui-core/src/editor.rs` (buffer lifecycle transitions):
+     - Clear `self.layout_cache = None` alongside `self.analysis_cache = None` on `Action::NewBuffer`, `Action::CloseBuffer` (`CloseResult::Closed`), `Action::NextBuffer`, `Action::PrevBuffer`, and `OverlayMode::ConfirmCloseBuffer` (matching `open_file`).
+
+Must still work:
+  - `active_analysis`, `active_wrapped_layout`, `layout_recompute_count`, `render_editor_viewport` cache hits, `large_file_cached_analysis_and_viewport_render_responsiveness`, and all existing `editor.rs` and `tui_integration.rs` tests.
+
+Drops: none
+
+Tests:
+  - `cached_getters_return_none_when_stale_after_edit_spell_or_buffer_switch`: populate both caches via `active_analysis()` and `active_wrapped_layout(40, true, 4)` -> both `cached_active_analysis()` and `cached_wrapped_layout()` return `Some`; after `insert_text("a")` -> both return `None`; repopulate both and call `switch_spell_locale("en_US", &[])` -> `cached_active_analysis()` returns `None` while `cached_wrapped_layout()` remains `Some`; repopulate both and dispatch `Action::NewBuffer` -> both return `None` (and `self.layout_cache` is `None`); repopulate and dispatch `Action::PrevBuffer` -> both return `None`; repopulate, edit buffer, and close via `Action::CloseBuffer` + `confirm_dirty_action(true)` -> both return `None`; repopulate with 2 buffers and switch directly via `buffers.switch_to(...)` -> both return `None`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn cached_getters_return_none_when_stale_after_edit_spell_or_buffer_switch\b' crates/scriptui-core/src/editor.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 20B: Preserve `personal.dic` Load Warning on Command Palette Locale Switch (`BUG-0050`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 20B: Preserve personal.dic load-error status messages produced by switch_spell_locale when switching spell locale from the Command Palette (Advances: BUG-0050).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/palette.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/palette.rs:337-377 (handle_palette_key, PaletteItemKind::Locale)
+  - crates/scriptui-core/src/editor.rs:562-587 (EditorState::switch_spell_locale)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change the public signature of `handle_palette_key` or `EditorState::switch_spell_locale`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Switching spell locale through the Command Palette after `spell_enabled = false` startup preserves any `personal.dic` load-error warning in `state.status_message` instead of overwriting it with `"Spell locale: <loc>"`, while clean locale switches still display `"Spell locale: <loc>"`.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/palette.rs` (`handle_palette_key`, `PaletteItemKind::Locale(loc)`):
+     - Take any pre-existing `state.status_message` before calling `state.switch_spell_locale(&loc, dict_dirs)`.
+     - If `state.switch_spell_locale(&loc, dict_dirs)` returns `Err(err)`, restore the prior `state.status_message` and propagate `Err(err)`.
+     - If `state.switch_spell_locale(&loc, dict_dirs)` returns `Ok(())`:
+       - When `switch_spell_locale` populated `state.status_message` (e.g., `"Personal dictionary '...' could not be loaded: ..."`), keep that warning intact.
+       - Otherwise (`state.status_message` is `None`), set `state.status_message = Some(format!("Spell locale: {loc}"))`.
+
+Must still work:
+  - Clean Command Palette locale switching (including replacing a prior unrelated status message such as `"Saved"` with `"Spell locale: <loc>"`), error propagation for invalid locales, theme switching, action dispatch, indent toggling, and all existing `palette.rs` and `tui_integration.rs` tests.
+
+Drops: none
+
+Tests:
+  - `palette_locale_switch_preserves_personal_dict_load_warning_and_sets_status_on_clean_switch`: (a) write invalid UTF-8 bytes (`&[0xFF, 0xFE, 0x00]`) to `<temp_dir>/personal.dic`, initialize `EditorState::new_with_dirs` with `config.spell_enabled = false` and `&[temp_dir]`, open `OverlayMode::CommandPalette`, select `PaletteItemKind::Locale("en_US")` and send `KeyCode::Enter` via `handle_palette_key` -> returns `Ok(true)`, `state.config.spell_locale == "en_US"`, and `state.status_message` contains `"Personal dictionary"` and `"could not be loaded"`; (b) on a default `EditorState` with `state.status_message = Some("Saved".to_string())`, execute the same palette locale switch -> returns `Ok(true)` and `state.status_message.as_deref() == Some("Spell locale: en_US")`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn palette_locale_switch_preserves_personal_dict_load_warning_and_sets_status_on_clean_switch\b' crates/scriptui-tui/src/palette.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 20C: Handle Tab-Indented Closing Fences in `markdown.rs` (`BUG-0051`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 20C: Use CommonMark 4-column tab stops in opening_fence_context and is_closing_fence so tab-indented fenced code blocks inside lists and blockquotes exclude their closing fence (Advances: BUG-0051).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/markdown.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/markdown.rs:383-436 (NodeValue::CodeBlock)
+  - crates/scriptui-core/src/markdown.rs:558-611 (opening_fence_context, is_closing_fence)
+  - crates/scriptui-core/src/markdown.rs:978-1018 (parse_gfm_excludes_closing_fence_in_blockquotes_and_indented_lists)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change public types or signatures in `crates/scriptui-core/src/markdown.rs`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Tab-indented closed fenced code blocks inside list items and blockquotes exclude their closing fence line from `CodeBlockRegion`, while tab-indented backticks inside an unclosed top-level fenced code block remain body lines.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/markdown.rs` (`opening_fence_context`, `is_closing_fence`):
+     - Compute leading indentation in CommonMark 4-column tab-stop columns (`b' '` advances column by `1`; `b'\t'` advances column by `4 - (col % 4)`) instead of raw byte length or ASCII spaces only.
+     - Advance column position through blockquote markers (`>`), handling both spaces and tabs before `>` and an optional single space or 1 column of a tab immediately after `>`.
+     - Treat a candidate line as a closing fence iff its blockquote depth matches `bq_depth`, its leading column indentation after the blockquote prefix lies in `container_indent..=(container_indent + 3)`, and the remaining content consists of at least `fence_length.max(3)` copies of `fence_char` followed only by optional whitespace.
+     - Closed tab-indented fences inside list items (e.g., `"- item\n\t```rust\n\tlet x = 1;\n\t```\n"`) and blockquotes (`">\t```rust\n>\tlet x = 1;\n>\t```\n"`) exclude the closing fence line (`end_line == span.end_line - 1`).
+     - A tab-indented fence-like line inside an unclosed top-level fenced code block (`"```rust\nlet x = 1;\n\t```"`) expands to column `4 > container_indent (0) + 3` and is NOT treated as a closing fence (`end_line == span.end_line`).
+
+Must still work:
+  - Space-indented list-item fences, space-prefixed blockquote fences, top-level closed/empty/unclosed fenced code blocks, and all existing `markdown.rs` and `markdown_spell_pipeline` tests.
+
+Drops: none
+
+Tests:
+  - `parse_gfm_handles_tab_indented_closing_fences_in_lists_and_blockquotes`: parse (a) `"- item\n\t```rust\n\tlet x = 1;\n\t```\n"`, (b) `">\t```rust\n>\tlet x = 1;\n>\t```\n"`, and (c) unclosed top-level `"```rust\nlet x = 1;\n\t```"` -> (a) has `code_blocks.len() == 1`, `start_line == 2`, `end_line == 2`, `is_line_in_code_block(2)` is `Some("rust")` and `is_line_in_code_block(3)` is `None`; (b) has `code_blocks.len() == 1`, `start_line == 1`, `end_line == 1`, `is_line_in_code_block(1)` is `Some("rust")` and `is_line_in_code_block(2)` is `None`; (c) has `code_blocks.len() == 1`, `start_line == 1`, `end_line == 2`, and `is_line_in_code_block(2)` is `Some("rust")`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn parse_gfm_handles_tab_indented_closing_fences_in_lists_and_blockquotes\b' crates/scriptui-core/src/markdown.rs
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.

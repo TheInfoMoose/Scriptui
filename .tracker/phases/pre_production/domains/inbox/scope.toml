@@ -1042,3 +1042,24 @@ title = "tui"
 status = "closed"
 severity = "medium"
 created_at = "2026-12-01T04:09:36Z"
+
+[[items.tasks]]
+id = "TASK-0098"
+title = "core"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T11:48:39Z"
+
+[[items.tasks]]
+id = "TASK-0099"
+title = "tui"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T11:48:39Z"
+
+[[items.tasks]]
+id = "TASK-0100"
+title = "core"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T11:48:39Z"
