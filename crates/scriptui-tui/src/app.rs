@@ -6,8 +6,9 @@ use crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
+use ratatui::backend::Backend;
 use ratatui::layout::Rect;
-use ratatui::Frame;
+use ratatui::{Frame, Terminal};
 use scriptui_core::{
     Action, AppConfig, EditorState, IndentStyle, OverlayMode, ScriptuiError, ScriptuiResult,
     WrappedLayout,
@@ -493,28 +494,54 @@ impl TuiApp {
     }
 
     pub fn run_event_loop(&mut self, guard: &mut TerminalGuard) -> io::Result<()> {
+        let (terminal, should_terminate, handle_suspend) = guard.split_for_event_loop();
+        let mut stdout = io::stdout();
+        self.run_event_loop_with(
+            terminal,
+            should_terminate,
+            handle_suspend,
+            || event::poll(Duration::from_millis(50)),
+            event::read,
+            &mut stdout,
+        )
+    }
+
+    fn run_event_loop_with<B, FT, FS, FP, FR, W>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        mut should_terminate: FT,
+        mut handle_suspend: FS,
+        mut poll_fn: FP,
+        mut read_fn: FR,
+        clipboard_out: &mut W,
+    ) -> io::Result<()>
+    where
+        B: Backend,
+        FT: FnMut() -> bool,
+        FS: FnMut(&mut Terminal<B>) -> io::Result<bool>,
+        FP: FnMut() -> io::Result<bool>,
+        FR: FnMut() -> io::Result<Event>,
+        W: Write,
+    {
         let mut needs_redraw = true;
         while !self.state.should_quit {
-            if guard.should_terminate() {
+            if should_terminate() {
                 self.state.should_quit = true;
                 break;
             }
-            if guard.handle_suspend_if_requested()? {
+            if handle_suspend(terminal)? {
                 needs_redraw = true;
             }
 
             if needs_redraw {
-                guard.terminal_mut().draw(|f| self.render_frame(f))?;
+                terminal.draw(|f| self.render_frame(f))?;
                 needs_redraw = false;
             }
 
-            if let Some(ev) =
-                poll_and_read_event(|| event::poll(Duration::from_millis(50)), event::read)?
-            {
+            if let Some(ev) = poll_and_read_event(&mut poll_fn, &mut read_fn)? {
                 match ev {
                     Event::Key(key) => {
-                        let mut stdout = io::stdout();
-                        if let Err(err) = self.handle_key_event(key, &mut stdout) {
+                        if let Err(err) = self.handle_key_event(key, clipboard_out) {
                             self.state.status_message = Some(err.to_string());
                         }
                         needs_redraw = true;
@@ -1175,6 +1202,183 @@ mod tests {
         assert_eq!(
             app.preview_pane.scroll_line, 0,
             "scroll_line=2 inside wrapped paragraph on logical line 0 should map to source line 0"
+        );
+    }
+
+    struct CountingBackend {
+        inner: TestBackend,
+        draws: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Backend for CountingBackend {
+        fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
+        where
+            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+        {
+            self.inner.draw(content)
+        }
+
+        fn hide_cursor(&mut self) -> io::Result<()> {
+            self.inner.hide_cursor()
+        }
+
+        fn show_cursor(&mut self) -> io::Result<()> {
+            self.inner.show_cursor()
+        }
+
+        fn get_cursor_position(&mut self) -> io::Result<ratatui::layout::Position> {
+            self.inner.get_cursor_position()
+        }
+
+        fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+            &mut self,
+            position: P,
+        ) -> io::Result<()> {
+            self.inner.set_cursor_position(position)
+        }
+
+        fn clear(&mut self) -> io::Result<()> {
+            self.inner.clear()
+        }
+
+        fn size(&self) -> io::Result<ratatui::layout::Size> {
+            self.inner.size()
+        }
+
+        fn window_size(&mut self) -> io::Result<ratatui::backend::WindowSize> {
+            self.inner.window_size()
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.draws.set(self.draws.get() + 1);
+            self.inner.flush()
+        }
+    }
+
+    struct FailingWriter;
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            Err(io::Error::other("clipboard sink failed"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn run_event_loop_dispatches_events_handles_suspend_and_exits_on_terminate() {
+        use std::cell::{Cell, RefCell};
+        use std::collections::VecDeque;
+        use std::rc::Rc;
+
+        let cli = Cli {
+            command: None,
+            theme: None,
+            locale: None,
+            files: Vec::new(),
+        };
+        let mut app = TuiApp::from_cli(&cli).expect("TuiApp should initialize from CLI");
+
+        let draws = Rc::new(Cell::new(0usize));
+        let backend = CountingBackend {
+            inner: TestBackend::new(80, 24),
+            draws: Rc::clone(&draws),
+        };
+        let mut terminal = Terminal::new(backend).expect("counting terminal should initialize");
+
+        // Scripted loop iterations:
+        // iter 0: initial draw (1), poll -> None (no redraw)
+        // iter 1: no draw (1), poll -> Key('H') (sets needs_redraw)
+        // iter 2: draw (2), poll -> Paste("ello") (sets needs_redraw)
+        // iter 3: draw (3), poll -> Resize(80, 24) (sets needs_redraw)
+        // iter 4: draw (4), poll -> None (no redraw)
+        // iter 5: suspend -> Ok(true) forces draw (5), poll -> Mouse(Moved) (sets needs_redraw)
+        // iter 6: draw (6), poll -> Key(Ctrl+A) (sets needs_redraw)
+        // iter 7: draw (7), poll -> Key(Ctrl+C) (OSC 52 writer fails -> captured in status_message, loop continues)
+        // iter 8: draw (8), poll -> None
+        // iter 9: should_terminate -> true -> exits immediately without drawing or polling (draws stays 8)
+        let iter_index = Cell::new(0usize);
+        let mut scripted_events: VecDeque<Option<Event>> = VecDeque::from([
+            None,
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('H'),
+                KeyModifiers::SHIFT,
+            ))),
+            Some(Event::Paste("ello".to_string())),
+            Some(Event::Resize(80, 24)),
+            None,
+            Some(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column: 5,
+                row: 5,
+                modifiers: KeyModifiers::NONE,
+            })),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('a'),
+                KeyModifiers::CONTROL,
+            ))),
+            Some(Event::Key(KeyEvent::new(
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL,
+            ))),
+            None,
+        ]);
+
+        let pending_event: RefCell<Option<Event>> = RefCell::new(None);
+        let mut draws_at_poll = Vec::new();
+        let mut clipboard_out = FailingWriter;
+
+        app.run_event_loop_with(
+            &mut terminal,
+            || {
+                let current = iter_index.get();
+                let terminate = current == 9;
+                if !terminate {
+                    iter_index.set(current + 1);
+                }
+                terminate
+            },
+            |_term| Ok(iter_index.get() == 6),
+            || {
+                draws_at_poll.push(draws.get());
+                let next = scripted_events
+                    .pop_front()
+                    .expect("poll_fn should not be called after terminate");
+                let has_event = next.is_some();
+                *pending_event.borrow_mut() = next;
+                Ok(has_event)
+            },
+            || {
+                Ok(pending_event
+                    .borrow_mut()
+                    .take()
+                    .expect("read_fn should only be called when poll returned true"))
+            },
+            &mut clipboard_out,
+        )
+        .expect("run_event_loop_with should exit cleanly on terminate");
+
+        assert!(app.state.should_quit);
+        assert_eq!(app.state.buffers.active().document.text(), "Hello");
+        assert_eq!(
+            draws_at_poll,
+            vec![1, 1, 2, 3, 4, 5, 6, 7, 8],
+            "initial draw, Event::Key/Paste/Resize/Mouse, and suspend should redraw; None poll ticks must not"
+        );
+        assert_eq!(
+            draws.get(),
+            8,
+            "should_terminate must exit without an extra draw"
+        );
+        assert!(
+            app.state
+                .status_message
+                .as_deref()
+                .is_some_and(|msg| msg.contains("clipboard sink failed")),
+            "expected handler error to be captured in status_message, got {:?}",
+            app.state.status_message
         );
     }
 }

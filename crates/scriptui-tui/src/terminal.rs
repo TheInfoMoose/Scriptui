@@ -65,48 +65,149 @@ fn register_unix_signals(flags: &SignalFlags) -> io::Result<Vec<signal_hook::Sig
     Ok(ids)
 }
 
-pub struct TerminalGuard {
-    terminal: CrosstermTerminal,
-    signals: SignalFlags,
-    #[cfg(unix)]
-    signal_ids: Vec<signal_hook::SigId>,
+#[cfg(unix)]
+type RealSignalId = signal_hook::SigId;
+#[cfg(not(unix))]
+type RealSignalId = ();
+
+trait TerminalLifecycleOps {
+    type Terminal;
+    type SignalId;
+
+    fn install_panic_hook(&mut self);
+    fn enable_raw_mode(&mut self) -> io::Result<()>;
+    fn enter_screen_and_create_terminal(&mut self) -> io::Result<Self::Terminal>;
+    fn register_signals(&mut self, flags: &SignalFlags) -> io::Result<Vec<Self::SignalId>>;
+    fn unregister_signal(&mut self, id: Self::SignalId);
+    fn restore_best_effort(&mut self);
+    fn raise_suspend(&mut self) -> io::Result<()>;
+    fn reenter_raw_and_screen(&mut self) -> io::Result<()>;
+    fn clear_terminal(&mut self, terminal: &mut Self::Terminal) -> io::Result<()>;
 }
 
-impl TerminalGuard {
-    pub fn enter() -> io::Result<Self> {
+struct RealTerminalOps;
+
+impl TerminalLifecycleOps for RealTerminalOps {
+    type Terminal = CrosstermTerminal;
+    type SignalId = RealSignalId;
+
+    fn install_panic_hook(&mut self) {
         let previous_hook = panic::take_hook();
         panic::set_hook(Box::new(move |panic_info| {
             restore_terminal_best_effort();
             previous_hook(panic_info);
         }));
+    }
 
-        enable_raw_mode()?;
+    fn enable_raw_mode(&mut self) -> io::Result<()> {
+        enable_raw_mode()
+    }
+
+    fn enter_screen_and_create_terminal(&mut self) -> io::Result<Self::Terminal> {
         let mut stdout = io::stdout();
-        if let Err(err) = execute!(
+        execute!(
             stdout,
             EnterAlternateScreen,
             EnableMouseCapture,
             EnableBracketedPaste
-        ) {
-            restore_terminal_best_effort();
-            return Err(err);
-        }
-
+        )?;
         let backend = CrosstermBackend::new(stdout);
-        let terminal = match Terminal::new(backend) {
+        Terminal::new(backend)
+    }
+
+    fn register_signals(&mut self, flags: &SignalFlags) -> io::Result<Vec<Self::SignalId>> {
+        #[cfg(unix)]
+        {
+            register_unix_signals(flags)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = flags;
+            Ok(Vec::new())
+        }
+    }
+
+    fn unregister_signal(&mut self, id: Self::SignalId) {
+        #[cfg(unix)]
+        signal_hook::low_level::unregister(id);
+        #[cfg(not(unix))]
+        let _ = id;
+    }
+
+    fn restore_best_effort(&mut self) {
+        restore_terminal_best_effort();
+    }
+
+    fn raise_suspend(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            signal_hook::low_level::raise(signal_hook::consts::SIGSTOP)
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(())
+        }
+    }
+
+    fn reenter_raw_and_screen(&mut self) -> io::Result<()> {
+        enable_raw_mode()?;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste
+        )
+    }
+
+    fn clear_terminal(&mut self, terminal: &mut Self::Terminal) -> io::Result<()> {
+        terminal.clear()
+    }
+}
+
+fn handle_suspend_with_ops<O: TerminalLifecycleOps>(
+    signals: &SignalFlags,
+    ops: &mut O,
+    terminal: &mut O::Terminal,
+) -> io::Result<bool> {
+    if !signals.take_suspend() {
+        return Ok(false);
+    }
+
+    ops.restore_best_effort();
+    ops.raise_suspend()?;
+    if let Err(err) = ops.reenter_raw_and_screen() {
+        ops.restore_best_effort();
+        return Err(err);
+    }
+    ops.clear_terminal(terminal)?;
+    Ok(true)
+}
+
+struct TerminalGuardInner<O: TerminalLifecycleOps> {
+    terminal: O::Terminal,
+    signals: SignalFlags,
+    signal_ids: Vec<O::SignalId>,
+    ops: O,
+}
+
+impl<O: TerminalLifecycleOps> TerminalGuardInner<O> {
+    fn enter_with(mut ops: O) -> io::Result<Self> {
+        ops.install_panic_hook();
+        ops.enable_raw_mode()?;
+
+        let terminal = match ops.enter_screen_and_create_terminal() {
             Ok(terminal) => terminal,
             Err(err) => {
-                restore_terminal_best_effort();
+                ops.restore_best_effort();
                 return Err(err);
             }
         };
 
         let signals = SignalFlags::new();
-        #[cfg(unix)]
-        let signal_ids = match register_unix_signals(&signals) {
+        let signal_ids = match ops.register_signals(&signals) {
             Ok(ids) => ids,
             Err(err) => {
-                restore_terminal_best_effort();
+                ops.restore_best_effort();
                 return Err(err);
             }
         };
@@ -114,52 +215,71 @@ impl TerminalGuard {
         Ok(Self {
             terminal,
             signals,
-            #[cfg(unix)]
             signal_ids,
+            ops,
+        })
+    }
+
+    fn terminal_mut(&mut self) -> &mut O::Terminal {
+        &mut self.terminal
+    }
+
+    fn should_terminate(&self) -> bool {
+        self.signals.should_terminate()
+    }
+
+    fn handle_suspend_if_requested(&mut self) -> io::Result<bool> {
+        handle_suspend_with_ops(&self.signals, &mut self.ops, &mut self.terminal)
+    }
+}
+
+impl<O: TerminalLifecycleOps> Drop for TerminalGuardInner<O> {
+    fn drop(&mut self) {
+        for id in self.signal_ids.drain(..) {
+            self.ops.unregister_signal(id);
+        }
+        self.ops.restore_best_effort();
+    }
+}
+
+pub struct TerminalGuard {
+    inner: TerminalGuardInner<RealTerminalOps>,
+}
+
+impl TerminalGuard {
+    pub fn enter() -> io::Result<Self> {
+        Ok(Self {
+            inner: TerminalGuardInner::enter_with(RealTerminalOps)?,
         })
     }
 
     pub fn terminal_mut(&mut self) -> &mut CrosstermTerminal {
-        &mut self.terminal
+        self.inner.terminal_mut()
     }
 
     pub fn should_terminate(&self) -> bool {
-        self.signals.should_terminate()
+        self.inner.should_terminate()
     }
 
     pub fn handle_suspend_if_requested(&mut self) -> io::Result<bool> {
-        if !self.signals.take_suspend() {
-            return Ok(false);
-        }
-
-        #[cfg(unix)]
-        {
-            restore_terminal_best_effort();
-            signal_hook::low_level::raise(signal_hook::consts::SIGSTOP)?;
-            enable_raw_mode()?;
-            if let Err(err) = execute!(
-                io::stdout(),
-                EnterAlternateScreen,
-                EnableMouseCapture,
-                EnableBracketedPaste
-            ) {
-                restore_terminal_best_effort();
-                return Err(err);
-            }
-            self.terminal.clear()?;
-        }
-
-        Ok(true)
+        self.inner.handle_suspend_if_requested()
     }
-}
 
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        #[cfg(unix)]
-        for id in self.signal_ids.drain(..) {
-            signal_hook::low_level::unregister(id);
-        }
-        restore_terminal_best_effort();
+    pub(crate) fn split_for_event_loop(
+        &mut self,
+    ) -> (
+        &mut CrosstermTerminal,
+        impl Fn() -> bool,
+        impl FnMut(&mut CrosstermTerminal) -> io::Result<bool> + '_,
+    ) {
+        let signals = self.inner.signals.clone();
+        let terminate_signals = signals.clone();
+        let ops = &mut self.inner.ops;
+        let terminal = &mut self.inner.terminal;
+        let should_terminate = move || terminate_signals.should_terminate();
+        let handle_suspend =
+            move |term: &mut CrosstermTerminal| handle_suspend_with_ops(&signals, ops, term);
+        (terminal, should_terminate, handle_suspend)
     }
 }
 
@@ -330,5 +450,205 @@ mod tests {
 
         write_osc52_clipboard(&mut buffer, "hello").expect("normal OSC 52 write should succeed");
         assert_eq!(buffer, b"\x1b]52;c;aGVsbG8=\x07");
+    }
+
+    #[derive(Default)]
+    struct MockOpsState {
+        events: Vec<String>,
+        fail_screen_setup: bool,
+        fail_register_signals: bool,
+        fail_reenter: bool,
+    }
+
+    struct MockTerminalOps {
+        state: std::rc::Rc<std::cell::RefCell<MockOpsState>>,
+    }
+
+    impl TerminalLifecycleOps for MockTerminalOps {
+        type Terminal = ();
+        type SignalId = u32;
+
+        fn install_panic_hook(&mut self) {
+            self.state
+                .borrow_mut()
+                .events
+                .push("install_panic_hook".to_string());
+        }
+
+        fn enable_raw_mode(&mut self) -> io::Result<()> {
+            self.state
+                .borrow_mut()
+                .events
+                .push("enable_raw_mode".to_string());
+            Ok(())
+        }
+
+        fn enter_screen_and_create_terminal(&mut self) -> io::Result<Self::Terminal> {
+            let mut state = self.state.borrow_mut();
+            state.events.push("enter_screen".to_string());
+            if state.fail_screen_setup {
+                return Err(io::Error::other("screen setup failed"));
+            }
+            Ok(())
+        }
+
+        fn register_signals(&mut self, _flags: &SignalFlags) -> io::Result<Vec<Self::SignalId>> {
+            let mut state = self.state.borrow_mut();
+            state.events.push("register_signals".to_string());
+            if state.fail_register_signals {
+                return Err(io::Error::other("signal registration failed"));
+            }
+            Ok(vec![1, 2, 3])
+        }
+
+        fn unregister_signal(&mut self, id: Self::SignalId) {
+            self.state
+                .borrow_mut()
+                .events
+                .push(format!("unregister_signal:{id}"));
+        }
+
+        fn restore_best_effort(&mut self) {
+            self.state.borrow_mut().events.push("restore".to_string());
+        }
+
+        fn raise_suspend(&mut self) -> io::Result<()> {
+            self.state
+                .borrow_mut()
+                .events
+                .push("raise_suspend".to_string());
+            Ok(())
+        }
+
+        fn reenter_raw_and_screen(&mut self) -> io::Result<()> {
+            let mut state = self.state.borrow_mut();
+            state.events.push("reenter".to_string());
+            if state.fail_reenter {
+                return Err(io::Error::other("reenter failed"));
+            }
+            Ok(())
+        }
+
+        fn clear_terminal(&mut self, _terminal: &mut Self::Terminal) -> io::Result<()> {
+            self.state.borrow_mut().events.push("clear".to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn terminal_guard_lifecycle_handles_enter_rollback_suspend_and_drop() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        // (a1) Enter failure during screen setup invokes restore and returns Err without registering signals.
+        let screen_fail_state = Rc::new(RefCell::new(MockOpsState {
+            fail_screen_setup: true,
+            ..Default::default()
+        }));
+        let screen_err = TerminalGuardInner::enter_with(MockTerminalOps {
+            state: Rc::clone(&screen_fail_state),
+        })
+        .err()
+        .expect("screen setup failure should return Err");
+        assert_eq!(screen_err.to_string(), "screen setup failed");
+        assert_eq!(
+            screen_fail_state.borrow().events,
+            vec![
+                "install_panic_hook",
+                "enable_raw_mode",
+                "enter_screen",
+                "restore"
+            ]
+        );
+
+        // (a2) Enter failure during signal registration invokes restore and returns Err without leaking signals.
+        let sig_fail_state = Rc::new(RefCell::new(MockOpsState {
+            fail_register_signals: true,
+            ..Default::default()
+        }));
+        let sig_err = TerminalGuardInner::enter_with(MockTerminalOps {
+            state: Rc::clone(&sig_fail_state),
+        })
+        .err()
+        .expect("signal registration failure should return Err");
+        assert_eq!(sig_err.to_string(), "signal registration failed");
+        assert_eq!(
+            sig_fail_state.borrow().events,
+            vec![
+                "install_panic_hook",
+                "enable_raw_mode",
+                "enter_screen",
+                "register_signals",
+                "restore",
+            ]
+        );
+
+        // (b) Successful enter, suspend/resume, re-enter rollback, and (c) drop cleanup.
+        let state = Rc::new(RefCell::new(MockOpsState::default()));
+        let mut guard = TerminalGuardInner::enter_with(MockTerminalOps {
+            state: Rc::clone(&state),
+        })
+        .expect("enter_with should succeed");
+        assert_eq!(
+            state.borrow().events,
+            vec![
+                "install_panic_hook",
+                "enable_raw_mode",
+                "enter_screen",
+                "register_signals",
+            ]
+        );
+        state.borrow_mut().events.clear();
+
+        // Suspend flag unset -> Ok(false) with no lifecycle ops invoked.
+        assert!(!guard
+            .handle_suspend_if_requested()
+            .expect("unset suspend should return Ok(false)"));
+        assert!(state.borrow().events.is_empty());
+
+        // Suspend flag set -> restore, raise_suspend, reenter, clear -> Ok(true), flag cleared.
+        guard.signals.suspend.store(true, Ordering::SeqCst);
+        assert!(guard
+            .handle_suspend_if_requested()
+            .expect("set suspend should return Ok(true)"));
+        assert_eq!(
+            state.borrow().events,
+            vec!["restore", "raise_suspend", "reenter", "clear"]
+        );
+        state.borrow_mut().events.clear();
+        assert!(!guard
+            .handle_suspend_if_requested()
+            .expect("cleared suspend should return Ok(false)"));
+        assert!(state.borrow().events.is_empty());
+
+        // Re-enter failure during suspend -> rollback restore and Err.
+        state.borrow_mut().fail_reenter = true;
+        guard.signals.suspend.store(true, Ordering::SeqCst);
+        let reenter_err = guard
+            .handle_suspend_if_requested()
+            .expect_err("reenter failure should return Err");
+        assert_eq!(reenter_err.to_string(), "reenter failed");
+        assert_eq!(
+            state.borrow().events,
+            vec!["restore", "raise_suspend", "reenter", "restore"]
+        );
+        state.borrow_mut().events.clear();
+
+        // Terminate flag check.
+        assert!(!guard.should_terminate());
+        guard.signals.terminate.store(true, Ordering::SeqCst);
+        assert!(guard.should_terminate());
+
+        // (c) Dropping guard unregisters all registered signal IDs and restores terminal.
+        drop(guard);
+        assert_eq!(
+            state.borrow().events,
+            vec![
+                "unregister_signal:1",
+                "unregister_signal:2",
+                "unregister_signal:3",
+                "restore",
+            ]
+        );
     }
 }
