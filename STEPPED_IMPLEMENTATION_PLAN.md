@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 20):** Resolve all three Phase 19 review follow-ups before the `v0.1.0` release cut: validate cache freshness in `cached_active_analysis` / `cached_wrapped_layout` and clear `layout_cache` on buffer transitions (`BUG-0049`), preserve `personal.dic` load-error warnings on Command Palette locale switch (`BUG-0050`), and handle CommonMark 4-column tab stops in `markdown.rs` closing-fence detection (`BUG-0051`).
+**Phase goal (Phase 21):** Resolve selected pre-release backlog items: monotonic `source_line` on multi-line Setext heading underlines (`BUG-0015`), CommonMark paragraph reflow for plain-paragraph `SoftBreak`s while preserving blockquote/list line breaks (`BUG-0014`), curly-apostrophe normalization in `PersonalDictionary::add`/`contains` and `SpellEngine::ignore_word` (`BUG-0016`), and headless automated tests for `TerminalGuard` lifecycle and `TuiApp::run_event_loop` (`TASK-0064`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,9 +28,10 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 20A** | `/goal` | core | `crates/scriptui-core/src/editor.rs` | — |
-| 2 | **STEP 20B** | `/goal` | tui | `crates/scriptui-tui/src/palette.rs` | — |
-| 3 | **STEP 20C** | `/goal` | core | `crates/scriptui-core/src/markdown.rs` | — |
+| 1 | **STEP 21A** | `/goal` | core | `crates/scriptui-core/src/preview.rs` | — |
+| 2 | **STEP 21B** | `/goal` | core | `crates/scriptui-core/src/preview.rs` | STEP 21A |
+| 3 | **STEP 21C** | `/goal` | core | `crates/scriptui-core/src/spell.rs` | — |
+| 4 | **STEP 21D** | `/goal` | tui | `crates/scriptui-tui/src/terminal.rs`, `crates/scriptui-tui/src/app.rs` | — |
 
 ### Completed
 
@@ -112,6 +113,9 @@
 | **STEP 19B** | Done (`13c7725`) | `/goal` | core | `crates/scriptui-core/src/markdown.rs` |
 | **STEP 19C** | Done (`8b3eeb7`) | `/goal` | core | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-core/src/spell.rs` |
 | **STEP 19D** | Done (`bf2021c`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs`, `crates/scriptui-tui/src/palette.rs` |
+| **STEP 20A** | Done (`d706cb1`) | `/goal` | core | `crates/scriptui-core/src/editor.rs` |
+| **STEP 20B** | Done (`1494a39`) | `/goal` | tui | `crates/scriptui-tui/src/palette.rs` |
+| **STEP 20C** | Done (`a41312d`) | `/goal` | core | `crates/scriptui-core/src/markdown.rs` |
 
 ### Future phases
 
@@ -2645,6 +2649,210 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn parse_gfm_handles_tab_indented_closing_fences_in_lists_and_blockquotes\b' crates/scriptui-core/src/markdown.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 21A: Monotonic `source_line` on Multi-Line Setext Heading Underlines (`BUG-0015`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 21A: Ensure H1/H2 heading underline rules in preview.rs emit monotonic `source_line` values on multi-line Setext headings (Advances: BUG-0015).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/preview.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/preview.rs:277-295 (render_block Heading arm)
+  - crates/scriptui-core/src/preview.rs:358-391 (render_heading)
+  - crates/scriptui-core/src/preview.rs:1010-1038 (render_wrapped_tokens)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change `SoftBreak` handling in this step (handled in STEP 21B).
+  - Do NOT change public types or signatures in `crates/scriptui-core/src/preview.rs`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Every `PreviewLine.source_line` emitted by `build_preview` for single-line ATX headings, single-line Setext headings, and multi-line Setext H1/H2 headings (including headings with line breaks) is non-decreasing across the heading text and its underline rule.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/preview.rs` (`render_block`, `render_heading`):
+     - Pass `end_line` into `render_heading` (or compute the underline rule's source line using `end_line.max(self.last_source_line)`).
+     - When emitting the H1 (`━`) or H2 (`─`) underline rule after `render_wrapped_tokens`, use `end_line.max(self.last_source_line)` as the rule's `source_line` instead of the heading's starting `source_line`.
+     - For ATX headings (`# Title`, `## Sub`), `source_line == end_line`, so the underline rule stays on the same `source_line` as the heading text (or `last_source_line` if wrapped/broken).
+     - For Setext headings (`Line 1\nLine 2\n======` and `Line 1\nLine 2\n------`), the underline rule's `source_line` is `>=` every preceding heading line's `source_line` and equals the Setext underline source line (`end_line`) when `end_line >= self.last_source_line`.
+
+Must still work:
+  - ATX H1–H6 rendering, underline rule characters (`━` for H1, `─` for H2), scroll sync (`source_line_to_preview_line` / `preview_line_to_source_line`), and all existing `preview.rs` and `markdown_spell_pipeline` tests.
+
+Drops: none
+
+Tests:
+  - `setext_multiline_heading_underline_has_monotonic_source_lines`: build preview (`width = 80`) for a document containing a multi-line Setext H1 (`"First H1 line\\\nSecond H1 line\n==============\n\n"`) and a multi-line Setext H2 (`"First H2 line\nSecond H2 line\n--------------\n\nBody paragraph\n"`) -> assert `doc.lines` is non-empty, both `"━"` and `"─"` underline rules are present, and `doc.lines.windows(2).all(|w| w[0].source_line <= w[1].source_line)` is `true`, with the H1 underline rule's `source_line == 2` and the H2 underline rule's `source_line == 6`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn setext_multiline_heading_underline_has_monotonic_source_lines\b' crates/scriptui-core/src/preview.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 21B: Preserve CommonMark Reflow for Plain-Paragraph `SoftBreak`s (`BUG-0014`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 21B: Emit spaces for `NodeValue::SoftBreak` in plain paragraphs while keeping hard breaks inside blockquotes and list items so hard-wrapped Markdown paragraphs reflow in preview (Advances: BUG-0014).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/preview.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/preview.rs:155-222 (prefix_stack, pending_first_prefix)
+  - crates/scriptui-core/src/preview.rs:393-522 (render_blockquote, render_list)
+  - crates/scriptui-core/src/preview.rs:862-960 (collect_inlines, collect_inline_node)
+  - crates/scriptui-core/src/preview.rs:1357-1434 (preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change public types or signatures in `crates/scriptui-core/src/preview.rs`.
+
+[PRE_GATE]
+grep -qE 'fn setext_multiline_heading_underline_has_monotonic_source_lines\b' crates/scriptui-core/src/preview.rs
+
+[MUTATION_SPEC]
+Goal: Hard-wrapped plain Markdown paragraphs reflow smoothly to the preview pane width (CommonMark `SoftBreak` -> space), while explicit `LineBreak` (two trailing spaces or trailing `\`) still forces a line break everywhere and `SoftBreak` inside blockquotes and list items continues to render on new lines (`BUG-0012`).
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/preview.rs` (`collect_inline_node`, container context):
+     - Distinguish `NodeValue::LineBreak` (always emits `InlineToken::HardBreak`) from `NodeValue::SoftBreak`.
+     - For `NodeValue::SoftBreak`:
+       - When inside a blockquote or list item (including nested blockquotes/lists and GFM alert blockquotes), emit `InlineToken::HardBreak` so pressing Enter inside a quote or bullet still renders on a new line with the container prefix/continuation indent.
+       - Otherwise (plain top-level paragraphs, headings, tables, footnotes outside quote/list containers), emit a space `InlineToken::Segment` (`text: " ".to_string()` with the active `InlineStyle`) so hard-wrapped source lines reflow cleanly at the preview pane's available width.
+     - Update the plain-paragraph check in `preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines` to verify that `"plain one\nplain two\n"` reflows onto a single preview line `"plain one plain two"` at width `80`, while keeping the blockquote and bullet assertions unchanged.
+
+Must still work:
+  - Blockquote and list-item soft breaks rendering on separate lines with `│ ` and `• ` / `  ` continuation prefixes (`BUG-0012`), GFM alerts (`[!NOTE]` etc.), explicit Markdown hard line breaks (trailing `\` or two trailing spaces) in plain paragraphs, monotonic Setext heading `source_line`s (STEP 21A), narrow-width wrapping, and all existing `preview.rs` and `markdown_spell_pipeline` tests.
+
+Drops: Plain top-level paragraphs no longer turn `NodeValue::SoftBreak` (single newline) into a forced line break in preview (reverts the plain-paragraph portion of STEP 9A so hard-wrapped Markdown paragraphs reflow at preview width; blockquotes, list items, and explicit Markdown `LineBreak` still emit hard breaks).
+
+Tests:
+  - `preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks`: build preview at `width = 80` and narrow `width = 24` for a hard-wrapped plain paragraph `"alpha beta\ngamma delta\n\nline one\\\nline two\n"` -> at `width = 80`, `"alpha beta gamma delta"` renders on a single line (reflowed, no forced break between `"beta"` and `"gamma"`), while `"line one"` and `"line two"` render on separate lines; at `width = 24`, `"alpha beta gamma delta"` wraps cleanly to `<= 24` display columns without ragged early breaks after `"beta"`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks\b' crates/scriptui-core/src/preview.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 21C: Normalize Curly Apostrophes in `PersonalDictionary` and `SpellEngine::ignore_word` (`BUG-0016`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 21C: Normalize U+2019 curly apostrophes to ASCII `'` in `PersonalDictionary::add`, `PersonalDictionary::contains`, and `SpellEngine::ignore_word` so curly and straight forms match symmetrically (Advances: BUG-0016).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/spell.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/spell.rs:109-179 (PersonalDictionary)
+  - crates/scriptui-core/src/spell.rs:279-326 (copy_user_words_from, ignore_word, is_correct, check_exact)
+  - crates/scriptui-core/src/spell.rs:524-538 (normalize_apostrophes, is_apostrophe)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change public method signatures or the bundled `en_US` dictionary files.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Adding or ignoring a word containing a curly apostrophe (`\u{2019}`) suppresses both curly-apostrophe and straight-apostrophe (`'`) spellings (and vice versa), including across `PersonalDictionary::save_to_file` / `load_from_file` and `copy_user_words_from`.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/spell.rs` (`PersonalDictionary::add`, `PersonalDictionary::contains`):
+     - `PersonalDictionary::add(&mut self, word: &str)` trims `word`, normalizes `\u{2019}` to `'` via `normalize_apostrophes`, and inserts the normalized string if non-empty.
+     - `PersonalDictionary::contains(&self, word: &str) -> bool` normalizes `\u{2019}` to `'` before checking `self.words`, so `contains("foo\u{2019}s")` and `contains("foo's")` both return `true` regardless of which apostrophe form was passed to `add` or loaded from disk.
+  2. `crates/scriptui-core/src/spell.rs` (`SpellEngine::ignore_word`):
+     - `SpellEngine::ignore_word(&mut self, word: &str)` trims `word`, normalizes `\u{2019}` to `'` via `normalize_apostrophes`, and inserts the normalized string into `self.ignored` if non-empty.
+     - As a result, `is_correct` and `check_document` treat both `"foo's"` and `"foo\u{2019}s"` (as well as capitalized forms like `"Foo's"` / `"Foo\u{2019}s"` when lowercase is stored) as correct after ignoring or adding either apostrophe variant.
+
+Must still work:
+  - `PersonalDictionary::save_to_file` / `load_from_file` round-trip, `SpellEngine::copy_user_words_from`, `SpellEngine::is_correct` and `suggest` for contractions (`don't`, `don\u{2019}t`), ASCII digit tokens, and all existing `spell.rs` and `editor_state_pipeline` tests.
+
+Drops: none
+
+Tests:
+  - `ignore_word_and_personal_dictionary_normalize_curly_apostrophes`: (a) on `SpellEngine::default_en_us()`, call `ignore_word("zorb\u{2019}s")` -> `is_correct("zorb's")`, `is_correct("zorb\u{2019}s")`, and `is_correct("Zorb's")` are all `true`, and `check_document("zorb's and zorb\u{2019}s", &[])` returns empty; (b) on a fresh `SpellEngine::default_en_us()`, call `personal_mut().add("quux\u{2019}s")` -> `personal().contains("quux's")`, `personal().contains("quux\u{2019}s")`, `is_correct("quux's")`, and `is_correct("quux\u{2019}s")` are all `true`, and saving + reloading via `PersonalDictionary::save_to_file` / `load_from_file` preserves `contains("quux's")` and `contains("quux\u{2019}s")`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn ignore_word_and_personal_dictionary_normalize_curly_apostrophes\b' crates/scriptui-core/src/spell.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+### STEP 21D: Headless Automated Tests for `TerminalGuard` Lifecycle & `TuiApp::run_event_loop` (`TASK-0064`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 21D: Add testable internal seams and deterministic headless unit tests for `TerminalGuard` lifecycle/rollback/suspend/drop in `terminal.rs` and `TuiApp::run_event_loop` in `app.rs` (Advances: TASK-0064).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/terminal.rs
+  - crates/scriptui-tui/src/app.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/terminal.rs:21-175 (SignalFlags, register_unix_signals, TerminalGuard, Drop, restore_terminal_best_effort)
+  - crates/scriptui-tui/src/app.rs:47-70 (poll_and_read_event)
+  - crates/scriptui-tui/src/app.rs:495-544 (run_event_loop)
+  - crates/scriptui-tui/src/main.rs:35-52 (TerminalGuard::enter, app.run_event_loop caller)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do NOT change the public signatures of `TerminalGuard::enter`, `TerminalGuard::terminal_mut`, `TerminalGuard::should_terminate`, `TerminalGuard::handle_suspend_if_requested`, or `TuiApp::run_event_loop`.
+  - Tests MUST NOT require a real TTY, mutate process-wide terminal raw mode, or raise uncaught `SIGTERM`/`SIGSTOP` against the test runner process.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: The previously untested `TerminalGuard` lifecycle (enter rollback, suspend/resume, signal unregistration, and `Drop` restoration) and `TuiApp::run_event_loop` (initial draw, terminate exit, suspend redraw, key/mouse/paste/resize dispatch, and error capture) are verified by deterministic headless unit tests.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/terminal.rs`:
+     - Extract internal lifecycle orchestration (e.g., an internal ops trait or helper used by `TerminalGuard`) so `TerminalGuard::enter`, `handle_suspend_if_requested`, and `Drop` run the exact same state transitions in production and in headless tests.
+     - Enter rollback: if entering raw mode / alternate screen or registering signals fails after partial setup, restore is invoked and the error is returned without leaking registered signals.
+     - Suspend/resume: `handle_suspend_if_requested` returns `Ok(false)` without calling restore/re-enter when the suspend flag is unset; when set, it clears the flag, invokes restore -> raise suspend -> re-enter raw mode & screen -> clear terminal, and returns `Ok(true)`; if re-enter fails, restore is called and the error is returned.
+     - Drop: unregisters all registered signal IDs and invokes restore.
+  2. `crates/scriptui-tui/src/app.rs`:
+     - Delegate `TuiApp::run_event_loop(&mut self, guard: &mut TerminalGuard) -> io::Result<()>` to an internal testable driver (e.g., `run_event_loop_with`) parameterized over a `ratatui::backend::Backend`, terminate/suspend callbacks, event poll/read callbacks, and an OSC 52 `Write` sink.
+     - Preserve exact loop semantics:
+       - Initial `needs_redraw = true` draws before polling events.
+       - `should_terminate() == true` sets `self.state.should_quit = true` and returns `Ok(())` without drawing or polling further.
+       - `handle_suspend_if_requested()` returning `Ok(true)` sets `needs_redraw = true` and triggers a redraw.
+       - `Event::Key`, `Event::Mouse`, `Event::Paste`, and `Event::Resize` dispatch to their respective handlers and set `needs_redraw = true`; handler errors are stored in `self.state.status_message` without aborting the loop.
+       - `poll_and_read_event` returning `Ok(None)` does not trigger a redundant redraw.
+
+Must still work:
+  - `main.rs` calling `TerminalGuard::enter()` and `app.run_event_loop(&mut guard)`, `eintr_retry_continues_on_interrupted`, all existing `terminal.rs`, `app.rs`, and `tui_integration.rs` tests.
+
+Drops: none
+
+Tests:
+  - `terminal_guard_lifecycle_handles_enter_rollback_suspend_and_drop`: using a mock lifecycle ops implementation in `terminal.rs`, verify (a) enter failure during screen setup or signal registration invokes restore and returns `Err`, (b) `handle_suspend_if_requested` returns `Ok(false)` when unset and executes `[restore, raise_suspend, reenter, clear]` returning `Ok(true)` when set (plus rollback restore on re-enter failure), and (c) dropping the guard unregisters signals and invokes restore.
+  - `run_event_loop_dispatches_events_handles_suspend_and_exits_on_terminate`: using `TestBackend` and scripted event/signal callbacks in `app.rs`, verify (a) typing via `Event::Key`, pasting via `Event::Paste`, and `Event::Resize` update editor state and redraw, while `Ok(None)` poll ticks do not spuriously redraw; (b) `handle_suspend_if_requested` returning `Ok(true)` forces a redraw; (c) `should_terminate` returning `true` sets `self.state.should_quit = true` and exits `Ok(())`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn terminal_guard_lifecycle_handles_enter_rollback_suspend_and_drop\b' crates/scriptui-tui/src/terminal.rs && grep -qE 'fn run_event_loop_dispatches_events_handles_suspend_and_exits_on_terminate\b' crates/scriptui-tui/src/app.rs
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
