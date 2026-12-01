@@ -67,6 +67,7 @@ pub fn build_preview(markdown: &str, theme: &Theme, width: usize) -> PreviewDocu
         lines: Vec::new(),
         prefix_stack: Vec::new(),
         pending_first_prefix: None,
+        preserve_soft_breaks_depth: 0,
     };
 
     renderer.render_document(root);
@@ -138,6 +139,7 @@ struct PreviewRenderer<'a> {
     lines: Vec<PreviewLine>,
     prefix_stack: Vec<StyledSegment>,
     pending_first_prefix: Option<(StyledSegment, StyledSegment)>,
+    preserve_soft_breaks_depth: usize,
 }
 
 impl<'a> PreviewRenderer<'a> {
@@ -398,6 +400,7 @@ impl<'a> PreviewRenderer<'a> {
     }
 
     fn render_blockquote<'ast>(&mut self, node: &'ast AstNode<'ast>, source_line: usize) {
+        self.preserve_soft_breaks_depth += 1;
         if let Some((alert_kind, skip_count)) = detect_alert_in_blockquote(node) {
             let color = alert_kind.color(self.palette);
             let bar = StyledSegment {
@@ -440,6 +443,7 @@ impl<'a> PreviewRenderer<'a> {
             }
 
             self.prefix_stack.pop();
+            self.preserve_soft_breaks_depth -= 1;
             return;
         }
 
@@ -462,9 +466,11 @@ impl<'a> PreviewRenderer<'a> {
         }
 
         self.prefix_stack.pop();
+        self.preserve_soft_breaks_depth -= 1;
     }
 
     fn render_list<'ast>(&mut self, node: &'ast AstNode<'ast>, list_type: ListType, start: usize) {
+        self.preserve_soft_breaks_depth += 1;
         let mut ordinal = start.max(1);
         for item in node.children() {
             let marker_text = {
@@ -526,6 +532,7 @@ impl<'a> PreviewRenderer<'a> {
             self.pending_first_prefix = None;
             self.prefix_stack.truncate(stack_len_before);
         }
+        self.preserve_soft_breaks_depth -= 1;
     }
 
     fn render_code_block(
@@ -896,7 +903,19 @@ impl<'a> PreviewRenderer<'a> {
                     }));
                 }
             }
-            NodeValue::SoftBreak | NodeValue::LineBreak => {
+            NodeValue::SoftBreak => {
+                if self.preserve_soft_breaks_depth > 0 {
+                    out.push(InlineToken::HardBreak);
+                } else {
+                    out.push(InlineToken::Segment(StyledSegment {
+                        text: " ".to_string(),
+                        fg: style.fg,
+                        bg: style.bg,
+                        flags: style.flags,
+                    }));
+                }
+            }
+            NodeValue::LineBreak => {
                 out.push(InlineToken::HardBreak);
             }
             NodeValue::Code(code) => {
@@ -1425,17 +1444,9 @@ mod tests {
             plain[bullet2_idx]
         );
 
-        let plain1_idx = plain
-            .iter()
-            .position(|l| l.contains("plain one"))
-            .expect("missing plain one");
-        let plain2_idx = plain
-            .iter()
-            .position(|l| l.contains("plain two"))
-            .expect("missing plain two");
         assert!(
-            plain2_idx > plain1_idx,
-            "expected plain two after plain one, got:\n{joined}"
+            plain.iter().any(|l| l == "plain one plain two"),
+            "expected plain paragraph to reflow onto a single line, got:\n{joined}"
         );
     }
 
@@ -1498,5 +1509,58 @@ mod tests {
         );
         assert_eq!(doc.lines[h1_rule_idx].source_line, 2);
         assert_eq!(doc.lines[h2_rule_idx].source_line, 6);
+    }
+
+    #[test]
+    fn preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks() {
+        let md = "alpha beta\ngamma delta\n\nline one\\\nline two\n";
+        let theme = default_theme().expect("default theme");
+
+        let doc_wide = build_preview(md, &theme, 80);
+        let plain_wide = doc_wide.plain_lines();
+        let joined_wide = plain_wide.join("\n");
+        assert!(
+            plain_wide.iter().any(|l| l == "alpha beta gamma delta"),
+            "expected reflowed plain paragraph on one line at width 80, got:\n{joined_wide}"
+        );
+        let line1_idx = plain_wide
+            .iter()
+            .position(|l| l == "line one")
+            .expect("missing explicit break line one");
+        let line2_idx = plain_wide
+            .iter()
+            .position(|l| l == "line two")
+            .expect("missing explicit break line two");
+        assert!(
+            line2_idx > line1_idx,
+            "expected explicit hard break to place line two after line one, got:\n{joined_wide}"
+        );
+
+        let doc_narrow = build_preview(md, &theme, 24);
+        let plain_narrow = doc_narrow.plain_lines();
+        let joined_narrow = plain_narrow.join("\n");
+        for line in &plain_narrow {
+            let display_w = UnicodeWidthStr::width(line.as_str());
+            assert!(
+                display_w <= 24,
+                "expected line display width <= 24, got {display_w} for line: {line:?}"
+            );
+        }
+        assert!(
+            plain_narrow.iter().any(|l| l == "alpha beta gamma delta"),
+            "expected reflowed paragraph without ragged break after beta at width 24, got:\n{joined_narrow}"
+        );
+        let narrow_line1_idx = plain_narrow
+            .iter()
+            .position(|l| l == "line one")
+            .expect("missing line one at narrow width");
+        let narrow_line2_idx = plain_narrow
+            .iter()
+            .position(|l| l == "line two")
+            .expect("missing line two at narrow width");
+        assert!(
+            narrow_line2_idx > narrow_line1_idx,
+            "expected explicit hard break at narrow width, got:\n{joined_narrow}"
+        );
     }
 }

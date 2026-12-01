@@ -257,8 +257,8 @@ mod tests {
         let md = concat!(
             "# Cached Preview\n",
             "\n",
-            "Line 1\nLine 2\nLine 3\nLine 4\nLine 5\nLine 6\n",
-            "Line 7\nLine 8\nLine 9\nLine 10\nLine 11\nLine 12\n",
+            "- Line 1\n- Line 2\n- Line 3\n- Line 4\n- Line 5\n- Line 6\n",
+            "- Line 7\n- Line 8\n- Line 9\n- Line 10\n- Line 11\n- Line 12\n",
             "\n",
             "## Bottom Section\n",
             "\n",
