@@ -388,8 +388,19 @@ impl EditorState {
     }
 
     pub fn cached_active_analysis(&self) -> Option<(&GfmDocument, &[SpellDiagnostic])> {
+        let doc_id = self.buffers.active().document.doc_id();
+        let buffer_index = self.buffers.active_index();
+        let doc_revision = self.buffers.active().document.revision();
+        let spell_revision = self.spell_revision;
+
         self.analysis_cache
             .as_ref()
+            .filter(|cache| {
+                cache.doc_id == doc_id
+                    && cache.buffer_index == buffer_index
+                    && cache.doc_revision == doc_revision
+                    && cache.spell_revision == spell_revision
+            })
             .map(|cache| (&cache.gfm, cache.spell_diagnostics.as_slice()))
     }
 
@@ -439,7 +450,18 @@ impl EditorState {
     }
 
     pub fn cached_wrapped_layout(&self) -> Option<&WrappedLayout> {
-        self.layout_cache.as_ref().map(|cache| &cache.layout)
+        let doc_id = self.buffers.active().document.doc_id();
+        let buffer_index = self.buffers.active_index();
+        let doc_revision = self.buffers.active().document.revision();
+
+        self.layout_cache
+            .as_ref()
+            .filter(|cache| {
+                cache.doc_id == doc_id
+                    && cache.buffer_index == buffer_index
+                    && cache.doc_revision == doc_revision
+            })
+            .map(|cache| &cache.layout)
     }
 
     pub fn layout_recompute_count(&self) -> u64 {
@@ -710,6 +732,7 @@ impl EditorState {
                 self.find_replace.matches.clear();
                 self.find_replace.active_match = None;
                 self.analysis_cache = None;
+                self.layout_cache = None;
                 self.overlay = OverlayMode::None;
             }
             _ => {}
@@ -744,12 +767,14 @@ impl EditorState {
                 self.find_replace.matches.clear();
                 self.find_replace.active_match = None;
                 self.analysis_cache = None;
+                self.layout_cache = None;
             }
             Action::CloseBuffer => match self.buffers.close_active(false) {
                 CloseResult::Closed => {
                     self.find_replace.matches.clear();
                     self.find_replace.active_match = None;
                     self.analysis_cache = None;
+                    self.layout_cache = None;
                 }
                 CloseResult::NeedsConfirmation => {
                     self.overlay = OverlayMode::ConfirmCloseBuffer;
@@ -760,12 +785,14 @@ impl EditorState {
                 self.find_replace.matches.clear();
                 self.find_replace.active_match = None;
                 self.analysis_cache = None;
+                self.layout_cache = None;
             }
             Action::PrevBuffer => {
                 self.buffers.prev_buffer();
                 self.find_replace.matches.clear();
                 self.find_replace.active_match = None;
                 self.analysis_cache = None;
+                self.layout_cache = None;
             }
             Action::Quit => {
                 if self.buffers.has_dirty_buffers() {
@@ -2107,5 +2134,79 @@ mod tests {
 
         let _ = editor.active_wrapped_layout(20, false, 2);
         assert_eq!(editor.layout_recompute_count(), 5);
+    }
+
+    #[test]
+    fn cached_getters_return_none_when_stale_after_edit_spell_or_buffer_switch() {
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+
+        // Populate both caches -> both cached getters return Some.
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+
+        // After edit -> both return None.
+        editor.insert_text("a");
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_none());
+
+        // Repopulate both and switch spell locale -> analysis is None, layout remains Some.
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+        editor.switch_spell_locale("en_US", &[]).unwrap();
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_some());
+
+        // Repopulate both and dispatch Action::NewBuffer -> both None and layout_cache cleared.
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+        editor.dispatch(Action::NewBuffer).unwrap();
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_none());
+        assert!(editor.layout_cache.is_none());
+
+        // Repopulate and dispatch Action::PrevBuffer -> both None and layout_cache cleared.
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+        editor.dispatch(Action::PrevBuffer).unwrap();
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_none());
+        assert!(editor.layout_cache.is_none());
+
+        // Edit buffer, repopulate, and close via Action::CloseBuffer + confirm_dirty_action(true).
+        editor.insert_text("b");
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+        editor.dispatch(Action::CloseBuffer).unwrap();
+        assert_eq!(editor.overlay, OverlayMode::ConfirmCloseBuffer);
+        editor.confirm_dirty_action(true);
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_none());
+        assert!(editor.layout_cache.is_none());
+
+        // Repopulate with 2 buffers and switch directly via buffers.switch_to(...) -> both None.
+        editor.dispatch(Action::NewBuffer).unwrap();
+        assert_eq!(editor.buffers.len(), 2);
+        let target_index = if editor.buffers.active_index() == 0 {
+            1
+        } else {
+            0
+        };
+        let _ = editor.active_analysis();
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert!(editor.cached_active_analysis().is_some());
+        assert!(editor.cached_wrapped_layout().is_some());
+        assert!(editor.buffers.switch_to(target_index));
+        assert!(editor.cached_active_analysis().is_none());
+        assert!(editor.cached_wrapped_layout().is_none());
     }
 }
