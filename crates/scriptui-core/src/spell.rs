@@ -161,12 +161,14 @@ impl PersonalDictionary {
     pub fn add(&mut self, word: &str) {
         let trimmed = word.trim();
         if !trimmed.is_empty() {
-            self.words.insert(trimmed.to_string());
+            self.words
+                .insert(normalize_apostrophes(trimmed).into_owned());
         }
     }
 
     pub fn contains(&self, word: &str) -> bool {
-        self.words.contains(word)
+        let normalized = normalize_apostrophes(word);
+        self.words.contains(normalized.as_ref())
     }
 
     pub fn len(&self) -> usize {
@@ -288,7 +290,8 @@ impl SpellEngine {
     pub fn ignore_word(&mut self, word: &str) {
         let trimmed = word.trim();
         if !trimmed.is_empty() {
-            self.ignored.insert(trimmed.to_string());
+            self.ignored
+                .insert(normalize_apostrophes(trimmed).into_owned());
         }
     }
 
@@ -763,5 +766,31 @@ mod tests {
         let diags = engine.check_document("1st 2nd 2026 utf8", &[]);
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].word, "utf8");
+    }
+
+    #[test]
+    fn ignore_word_and_personal_dictionary_normalize_curly_apostrophes() {
+        let mut engine = SpellEngine::default_en_us().unwrap();
+        engine.ignore_word("zorb\u{2019}s");
+        assert!(engine.is_correct("zorb's"));
+        assert!(engine.is_correct("zorb\u{2019}s"));
+        assert!(engine.is_correct("Zorb's"));
+        assert!(engine
+            .check_document("zorb's and zorb\u{2019}s", &[])
+            .is_empty());
+
+        let mut fresh = SpellEngine::default_en_us().unwrap();
+        fresh.personal_mut().add("quux\u{2019}s");
+        assert!(fresh.personal().contains("quux's"));
+        assert!(fresh.personal().contains("quux\u{2019}s"));
+        assert!(fresh.is_correct("quux's"));
+        assert!(fresh.is_correct("quux\u{2019}s"));
+
+        let dict_dir = tempfile::tempdir().unwrap();
+        let dict_path = dict_dir.path().join("personal.dic");
+        fresh.personal().save_to_file(&dict_path).unwrap();
+        let reloaded = PersonalDictionary::load_from_file(&dict_path).unwrap();
+        assert!(reloaded.contains("quux's"));
+        assert!(reloaded.contains("quux\u{2019}s"));
     }
 }
