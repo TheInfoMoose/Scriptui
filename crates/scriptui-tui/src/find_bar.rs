@@ -4,7 +4,9 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use scriptui_core::{Action, EditorState, OverlayMode, ScriptuiError, ScriptuiResult};
+use scriptui_core::{
+    char_display_width, Action, EditorState, OverlayMode, ScriptuiError, ScriptuiResult,
+};
 
 use crate::chrome::sanitize_control_chars;
 use crate::layout_tree::rgb_to_color;
@@ -31,21 +33,108 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
 }
 
-fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
+fn visible_input_spans(
+    sanitized: &str,
+    cursor: Option<usize>,
+    max_cols: usize,
+    focused: bool,
+    text_style: Style,
+    cursor_style: Style,
+) -> Vec<Span<'static>> {
+    if max_cols == 0 {
+        return Vec::new();
     }
+
     let chars: Vec<char> = sanitized.chars().collect();
+    let widths: Vec<usize> = chars
+        .iter()
+        .map(|&ch| char_display_width(ch, 0, 1))
+        .collect();
     let len = chars.len();
-    if len <= max_chars {
-        return chars.into_iter().collect();
-    }
     let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
-    let start = cursor_pos
-        .saturating_add(1)
-        .saturating_sub(max_chars)
-        .min(len - max_chars);
-    chars[start..start + max_chars].iter().collect()
+
+    if focused && cursor_pos == len {
+        let text_budget = max_cols - 1;
+        let mut start = len;
+        if text_budget > 0 {
+            let mut used = 0usize;
+            while start > 0 {
+                let w = widths[start - 1];
+                if used.saturating_add(w) > text_budget {
+                    break;
+                }
+                start -= 1;
+                used = used.saturating_add(w);
+            }
+        }
+        let mut spans = Vec::new();
+        if start < len {
+            let before: String = chars[start..len].iter().collect();
+            spans.push(Span::styled(before, text_style));
+        }
+        spans.push(Span::styled(" ", cursor_style));
+        return spans;
+    }
+
+    if !focused && cursor_pos == len {
+        let mut start = len;
+        let mut used = 0usize;
+        while start > 0 {
+            let w = widths[start - 1];
+            if used.saturating_add(w) > max_cols {
+                break;
+            }
+            start -= 1;
+            used = used.saturating_add(w);
+        }
+        if start < len {
+            let slice: String = chars[start..len].iter().collect();
+            return vec![Span::styled(slice, text_style)];
+        }
+        return Vec::new();
+    }
+
+    if widths[cursor_pos] > max_cols {
+        return Vec::new();
+    }
+
+    let mut start = cursor_pos;
+    let mut end = cursor_pos + 1;
+    let mut used = widths[cursor_pos];
+
+    while start > 0 {
+        let w = widths[start - 1];
+        if used.saturating_add(w) > max_cols {
+            break;
+        }
+        start -= 1;
+        used = used.saturating_add(w);
+    }
+    while end < len {
+        let w = widths[end];
+        if used.saturating_add(w) > max_cols {
+            break;
+        }
+        used = used.saturating_add(w);
+        end += 1;
+    }
+
+    if !focused {
+        let slice: String = chars[start..end].iter().collect();
+        return vec![Span::styled(slice, text_style)];
+    }
+
+    let mut spans = Vec::new();
+    if start < cursor_pos {
+        let before: String = chars[start..cursor_pos].iter().collect();
+        spans.push(Span::styled(before, text_style));
+    }
+    spans.push(Span::styled(chars[cursor_pos].to_string(), cursor_style));
+    if cursor_pos + 1 < end {
+        let after: String = chars[cursor_pos + 1..end].iter().collect();
+        spans.push(Span::styled(after, text_style));
+    }
+    spans
 }
 
 fn available_input_width(total_width: usize, prefix_width: usize, suffix_width: usize) -> usize {
@@ -73,6 +162,9 @@ pub fn render_find_bar(
         .fg(rgb_to_color(palette.accent))
         .bg(bg)
         .add_modifier(Modifier::BOLD);
+    let cursor_style = Style::default()
+        .fg(rgb_to_color(palette.cursor_fg))
+        .bg(rgb_to_color(palette.cursor_bg));
 
     let counter = if state.find_replace.matches.is_empty() {
         "0/0".to_string()
@@ -118,12 +210,16 @@ pub fn render_find_bar(
         query_suffix_width,
     );
     let sanitized_query = sanitize_control_chars(&state.find_replace.query.pattern);
-    let visible_query =
-        visible_input_slice(&sanitized_query, bar_state.query_cursor, query_input_width);
-
-    let row0 = Line::from(vec![
-        Span::styled(query_prefix, muted_style),
-        Span::styled(visible_query, query_style),
+    let mut row0_spans = vec![Span::styled(query_prefix, muted_style)];
+    row0_spans.extend(visible_input_spans(
+        &sanitized_query,
+        bar_state.query_cursor,
+        query_input_width,
+        query_focused,
+        query_style,
+        cursor_style,
+    ));
+    row0_spans.extend([
         Span::styled(counter_span, base_style),
         Span::styled("[Aa]", case_style),
         Span::styled(" ", base_style),
@@ -133,11 +229,14 @@ pub fn render_find_bar(
         Span::styled(" ", base_style),
         Span::styled("[Alt+Enter: All]", muted_style),
     ]);
+    let row0 = Line::from(row0_spans);
 
     let mut lines = vec![row0];
 
     if state.overlay == OverlayMode::Replace && area.height >= 2 {
-        let replace_style = if bar_state.focus == FindFocus::Replacement {
+        let replace_focused =
+            state.overlay == OverlayMode::Replace && bar_state.focus == FindFocus::Replacement;
+        let replace_style = if replace_focused {
             accent_style
         } else {
             base_style
@@ -150,17 +249,17 @@ pub fn render_find_bar(
             replace_suffix.chars().count(),
         );
         let sanitized_replacement = sanitize_control_chars(&state.find_replace.replacement);
-        let visible_replacement = visible_input_slice(
+        let mut row1_spans = vec![Span::styled(replace_prefix, muted_style)];
+        row1_spans.extend(visible_input_spans(
             &sanitized_replacement,
             bar_state.replacement_cursor,
             replace_input_width,
-        );
-        let row1 = Line::from(vec![
-            Span::styled(replace_prefix, muted_style),
-            Span::styled(visible_replacement, replace_style),
-            Span::styled(replace_suffix, muted_style),
-        ]);
-        lines.push(row1);
+            replace_focused,
+            replace_style,
+            cursor_style,
+        ));
+        row1_spans.push(Span::styled(replace_suffix, muted_style));
+        lines.push(Line::from(row1_spans));
     }
 
     let widget = Paragraph::new(lines).style(base_style);
@@ -919,5 +1018,113 @@ mod tests {
         assert_eq!(bar_state.focus, FindFocus::Query);
         assert_eq!(bar_state.query_cursor, None);
         assert_eq!(bar_state.replacement_cursor, None);
+    }
+
+    #[test]
+    fn find_bar_display_width_scroll_preserves_badges_and_highlights_focused_cursor() {
+        let mut state = EditorState::new(AppConfig::default()).unwrap();
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+
+        // 1. 18 double-width CJK chars ending in '終' (36 display cols) in 70x2 Find overlay
+        let cjk_query = format!("{}終", "漢".repeat(17));
+        assert_eq!(cjk_query.chars().count(), 18);
+        state.overlay = OverlayMode::Find;
+        state.find_replace.query.pattern = cjk_query;
+        let bar_state = FindBarState {
+            focus: FindFocus::Query,
+            query_cursor: None,
+            replacement_cursor: None,
+        };
+
+        let backend = TestBackend::new(70, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 70, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..70u16).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row0.contains('終'), "row0 missing '終': {row0:?}");
+        assert!(row0.contains("0/0"), "row0 missing '0/0': {row0:?}");
+        assert!(row0.contains("[Aa]"), "row0 missing '[Aa]': {row0:?}");
+        assert!(row0.contains("[W]"), "row0 missing '[W]': {row0:?}");
+        assert!(row0.contains("[.*]"), "row0 missing '[.*]': {row0:?}");
+        assert!(
+            row0.contains("[Alt+Enter: All]"),
+            "row0 missing '[Alt+Enter: All]': {row0:?}"
+        );
+
+        let end_x = (0..70u16)
+            .find(|&x| buf[(x, 0)].symbol() == "終")
+            .expect("expected '終' cell on row 0");
+        let cursor_cell = &buf[(end_x + 2, 0)];
+        assert_eq!(cursor_cell.symbol(), " ");
+        assert_eq!(cursor_cell.bg, cursor_bg);
+        assert_eq!(cursor_cell.fg, cursor_fg);
+
+        // 2. Replace overlay focused on Query highlights 'c' on row 0, none on row 1
+        state.overlay = OverlayMode::Replace;
+        state.find_replace.query.pattern = "abcde".to_string();
+        state.find_replace.replacement = "vwxyz".to_string();
+        let mut bar_state = FindBarState {
+            focus: FindFocus::Query,
+            query_cursor: Some(2),
+            replacement_cursor: Some(1),
+        };
+
+        let backend = TestBackend::new(70, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 70, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let c_x = " Find: ".len() as u16 + 2;
+        assert_eq!(buf[(c_x, 0)].symbol(), "c");
+        assert_eq!(buf[(c_x, 0)].bg, cursor_bg);
+        assert_eq!(buf[(c_x, 0)].fg, cursor_fg);
+        assert!(
+            (0..70u16).all(|x| buf[(x, 1)].bg != cursor_bg),
+            "unfocused replacement row should have no cursor_bg"
+        );
+
+        // 3. Switch focus to Replacement: highlights 'w' on row 1, none on row 0
+        bar_state.focus = FindFocus::Replacement;
+        let backend = TestBackend::new(70, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 70, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let w_x = " Replace: ".len() as u16 + 1;
+        assert_eq!(buf[(w_x, 1)].symbol(), "w");
+        assert_eq!(buf[(w_x, 1)].bg, cursor_bg);
+        assert_eq!(buf[(w_x, 1)].fg, cursor_fg);
+        assert!(
+            (0..70u16).all(|x| buf[(x, 0)].bg != cursor_bg),
+            "unfocused query row should have no cursor_bg"
+        );
+
+        // 4. Narrow and zero-sized renders with CJK query and replacement must not panic
+        state.find_replace.query.pattern = "日本語検索テスト".to_string();
+        state.find_replace.replacement = "置換テキスト文字列".to_string();
+        for (query_cursor, replacement_cursor) in [(None, None), (Some(0), Some(2))] {
+            bar_state.query_cursor = query_cursor;
+            bar_state.replacement_cursor = replacement_cursor;
+            for (width, height) in [(0, 0), (1, 1), (8, 2), (20, 2)] {
+                let backend = TestBackend::new(width.max(1), height.max(1));
+                let mut terminal = Terminal::new(backend).unwrap();
+                terminal
+                    .draw(|frame| {
+                        render_find_bar(frame, Rect::new(0, 0, width, height), &state, bar_state);
+                    })
+                    .unwrap();
+            }
+        }
     }
 }
