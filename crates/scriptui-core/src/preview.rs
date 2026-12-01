@@ -284,7 +284,7 @@ impl<'a> PreviewRenderer<'a> {
             NodeValue::Heading(heading) => {
                 let level = heading.level;
                 drop(data);
-                self.render_heading(node, level, source_line);
+                self.render_heading(node, level, source_line, end_line);
             }
             NodeValue::Paragraph => {
                 drop(data);
@@ -355,7 +355,13 @@ impl<'a> PreviewRenderer<'a> {
         }
     }
 
-    fn render_heading<'ast>(&mut self, node: &'ast AstNode<'ast>, level: u8, source_line: usize) {
+    fn render_heading<'ast>(
+        &mut self,
+        node: &'ast AstNode<'ast>,
+        level: u8,
+        source_line: usize,
+        end_line: usize,
+    ) {
         let fg = match level {
             1 => self.palette.md_h1,
             2 => self.palette.md_h2,
@@ -375,8 +381,9 @@ impl<'a> PreviewRenderer<'a> {
         if level == 1 || level == 2 {
             let rule_char = if level == 1 { "━" } else { "─" };
             let avail = self.available_width();
+            let rule_line = end_line.max(self.last_source_line);
             self.emit_line(
-                source_line,
+                rule_line,
                 vec![StyledSegment {
                     text: rule_char.repeat(avail),
                     fg,
@@ -1452,5 +1459,44 @@ mod tests {
                 "expected line display width <= 24, got {display_w} for line: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn setext_multiline_heading_underline_has_monotonic_source_lines() {
+        let md = concat!(
+            "First H1 line\\\n",
+            "Second H1 line\n",
+            "==============\n",
+            "\n",
+            "First H2 line\n",
+            "Second H2 line\n",
+            "--------------\n",
+            "\n",
+            "Body paragraph\n",
+        );
+
+        let theme = default_theme().expect("default theme");
+        let doc = build_preview(md, &theme, 80);
+        assert!(!doc.lines.is_empty(), "expected non-empty preview lines");
+
+        let plain = doc.plain_lines();
+        let h1_rule_idx = plain
+            .iter()
+            .position(|l| l.contains('━'))
+            .expect("expected H1 underline rule");
+        let h2_rule_idx = plain
+            .iter()
+            .position(|l| l.contains('─'))
+            .expect("expected H2 underline rule");
+
+        assert!(
+            doc.lines
+                .windows(2)
+                .all(|w| w[0].source_line <= w[1].source_line),
+            "expected monotonic source_line values, got: {:?}",
+            doc.lines.iter().map(|l| l.source_line).collect::<Vec<_>>()
+        );
+        assert_eq!(doc.lines[h1_rule_idx].source_line, 2);
+        assert_eq!(doc.lines[h2_rule_idx].source_line, 6);
     }
 }
