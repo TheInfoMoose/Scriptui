@@ -4,17 +4,22 @@ schema_version = 2
 id = "TASK-0110"
 type = "task"
 title = "tui"
-status = "open"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-01T14:01:16Z"
-updated_at = "2026-12-01T14:01:16Z"
+updated_at = "2026-12-01T14:33:18Z"
 source_ref = "STEP 22E"
 
 [effort]
-logged_time_minutes = 0
+logged_time_minutes = 2
 iteration_count = 1
+last_timer_session = "TASK-0110@2026-12-01T14:30:27Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "7f10e68"
+summary = "STEP 22E: Tighten TUI Integration Test Assertions (`TASK-0057`, `TASK-0058`, `TASK-0059`) (phased check PASS)"
