@@ -847,8 +847,7 @@ impl EditorState {
                 self.jump_to_match(false)?;
             }
             Action::SelectAllOccurrences => {
-                let query = self.find_replace.query.clone();
-                select_all_occurrences(&mut self.buffers.active_mut().document, &query)?;
+                self.handle_select_all_occurrences()?;
             }
             Action::OpenCommandPalette => {
                 self.palette.query.clear();
@@ -1182,6 +1181,41 @@ impl EditorState {
         Ok(())
     }
 
+    fn handle_select_all_occurrences(&mut self) -> ScriptuiResult<()> {
+        if self.find_replace.query.pattern.is_empty() {
+            let seeded = {
+                let doc = &self.buffers.active().document;
+                let primary = doc.selection().primary();
+                let chars: Vec<char> = doc.text().chars().collect();
+                if !primary.is_empty() {
+                    let start = primary.start().min(chars.len());
+                    let end = primary.end().min(chars.len());
+                    let selected: String = chars[start..end].iter().collect();
+                    if selected.is_empty() {
+                        None
+                    } else {
+                        Some((selected, false))
+                    }
+                } else {
+                    extract_word_at_caret(&chars, primary.head).map(|word| (word, true))
+                }
+            };
+
+            let Some((pattern, whole_word)) = seeded else {
+                return Ok(());
+            };
+
+            self.find_replace.query.pattern = pattern;
+            self.find_replace.query.use_regex = false;
+            self.find_replace.query.whole_word = whole_word;
+            self.update_find_matches()?;
+        }
+
+        let query = self.find_replace.query.clone();
+        select_all_occurrences(&mut self.buffers.active_mut().document, &query)?;
+        Ok(())
+    }
+
     fn move_primary_selection(&mut self, motion: CursorMove, extend: bool) {
         let doc = &mut self.buffers.active_mut().document;
         let selection_before = doc.selection().clone();
@@ -1258,6 +1292,38 @@ impl EditorState {
             next_ranges,
             selection_before.primary_index(),
         ));
+    }
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn extract_word_at_caret(chars: &[char], caret: usize) -> Option<String> {
+    let caret = caret.min(chars.len());
+    let anchor = if caret < chars.len() && is_word_char(chars[caret]) {
+        caret
+    } else if caret > 0 && is_word_char(chars[caret - 1]) {
+        caret - 1
+    } else {
+        return None;
+    };
+
+    let mut start = anchor;
+    while start > 0 && is_word_char(chars[start - 1]) {
+        start -= 1;
+    }
+
+    let mut end = anchor + 1;
+    while end < chars.len() && is_word_char(chars[end]) {
+        end += 1;
+    }
+
+    let word: String = chars[start..end].iter().collect();
+    if word.is_empty() {
+        None
+    } else {
+        Some(word)
     }
 }
 
@@ -2208,5 +2274,64 @@ mod tests {
         assert!(editor.buffers.switch_to(target_index));
         assert!(editor.cached_active_analysis().is_none());
         assert!(editor.cached_wrapped_layout().is_none());
+    }
+
+    #[test]
+    fn select_all_occurrences_seeds_from_cursor_word_or_selection_when_query_empty() {
+        // 1a. Collapsed caret inside "alpha" in "alpha beta alpha_2 alpha" with empty query.
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+        editor.insert_text("alpha beta alpha_2 alpha");
+        editor
+            .buffers
+            .active_mut()
+            .document
+            .set_selection(SelectionSet::point(2));
+        editor.dispatch(Action::SelectAllOccurrences).unwrap();
+        assert_eq!(editor.find_replace.query.pattern, "alpha");
+        assert!(editor.find_replace.query.whole_word);
+        assert!(!editor.find_replace.query.use_regex);
+        assert_eq!(editor.buffers.active().document.selection().len(), 2);
+        assert_eq!(editor.find_replace.matches.len(), 2);
+
+        // 1b. Collapsed caret at the end of "alpha|" with empty query.
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+        editor.insert_text("alpha beta alpha_2 alpha");
+        editor
+            .buffers
+            .active_mut()
+            .document
+            .set_selection(SelectionSet::point(5));
+        editor.dispatch(Action::SelectAllOccurrences).unwrap();
+        assert_eq!(editor.find_replace.query.pattern, "alpha");
+        assert!(editor.find_replace.query.whole_word);
+        assert!(!editor.find_replace.query.use_regex);
+        assert_eq!(editor.buffers.active().document.selection().len(), 2);
+
+        // 2. Non-empty primary selection "foo(1)" in "foo(1) bar foo(1)" with empty query.
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+        editor.insert_text("foo(1) bar foo(1)");
+        editor
+            .buffers
+            .active_mut()
+            .document
+            .set_selection(SelectionSet::from_ranges(vec![Selection::new(0, 6)]));
+        editor.dispatch(Action::SelectAllOccurrences).unwrap();
+        assert_eq!(editor.find_replace.query.pattern, "foo(1)");
+        assert!(!editor.find_replace.query.use_regex);
+        assert!(!editor.find_replace.query.whole_word);
+        assert_eq!(editor.buffers.active().document.selection().len(), 2);
+        assert_eq!(editor.find_replace.matches.len(), 2);
+
+        // 3. Collapsed caret on whitespace in "a   b" (char offset 2) with empty query.
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+        editor.insert_text("a   b");
+        editor
+            .buffers
+            .active_mut()
+            .document
+            .set_selection(SelectionSet::point(2));
+        editor.dispatch(Action::SelectAllOccurrences).unwrap();
+        assert_eq!(editor.buffers.active().document.selection().len(), 1);
+        assert!(editor.find_replace.query.pattern.is_empty());
     }
 }
