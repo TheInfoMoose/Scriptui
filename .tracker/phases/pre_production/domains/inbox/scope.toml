@@ -1186,6 +1186,6 @@ created_at = "2026-12-01T21:36:03Z"
 [[items.tasks]]
 id = "TASK-0114"
 title = "tui"
-status = "open"
+status = "closed"
 severity = "medium"
 created_at = "2026-12-01T21:36:03Z"
