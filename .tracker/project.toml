@@ -45,6 +45,19 @@ min_summary_length = 12
 auto_append_to_desc = true
 
 [[components.registry]]
+id = "docs"
+name = "docs"
+relative_path = "docs"
+component_type = "custom"
+tech_stack = []
+tags = []
+flags = []
+files = [
+    "docs/codebase-audit-report.md",
+    "docs/functional-verification-matrix.md",
+]
+
+[[components.registry]]
 id = "scripts"
 name = "scripts"
 relative_path = "scripts"
