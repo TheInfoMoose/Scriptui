@@ -19,6 +19,40 @@ pub enum FindFocus {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct FindBarState {
     pub focus: FindFocus,
+    pub query_cursor: Option<usize>,
+    pub replacement_cursor: Option<usize>,
+}
+
+const MIN_INPUT_WIDTH: usize = 12;
+
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = sanitized.chars().collect();
+    let len = chars.len();
+    if len <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
+    let start = cursor_pos
+        .saturating_add(1)
+        .saturating_sub(max_chars)
+        .min(len - max_chars);
+    chars[start..start + max_chars].iter().collect()
+}
+
+fn available_input_width(total_width: usize, prefix_width: usize, suffix_width: usize) -> usize {
+    let after_prefix = total_width.saturating_sub(prefix_width);
+    after_prefix
+        .saturating_sub(suffix_width)
+        .max(after_prefix.min(MIN_INPUT_WIDTH))
 }
 
 pub fn render_find_bar(
@@ -73,13 +107,24 @@ pub fn render_find_bar(
         muted_style
     };
 
+    let total_width = usize::from(area.width);
+    let query_prefix = " Find: ";
+    let counter_span = format!("  {counter} ");
+    let query_suffix_width =
+        counter_span.chars().count() + "[Aa] [W] [.*] [Alt+Enter: All]".chars().count();
+    let query_input_width = available_input_width(
+        total_width,
+        query_prefix.chars().count(),
+        query_suffix_width,
+    );
+    let sanitized_query = sanitize_control_chars(&state.find_replace.query.pattern);
+    let visible_query =
+        visible_input_slice(&sanitized_query, bar_state.query_cursor, query_input_width);
+
     let row0 = Line::from(vec![
-        Span::styled(" Find: ", muted_style),
-        Span::styled(
-            sanitize_control_chars(&state.find_replace.query.pattern),
-            query_style,
-        ),
-        Span::styled(format!("  {counter} "), base_style),
+        Span::styled(query_prefix, muted_style),
+        Span::styled(visible_query, query_style),
+        Span::styled(counter_span, base_style),
         Span::styled("[Aa]", case_style),
         Span::styled(" ", base_style),
         Span::styled("[W]", word_style),
@@ -97,13 +142,23 @@ pub fn render_find_bar(
         } else {
             base_style
         };
+        let replace_prefix = " Replace: ";
+        let replace_suffix = " [Enter: Replace] [Ctrl+Enter: All]";
+        let replace_input_width = available_input_width(
+            total_width,
+            replace_prefix.chars().count(),
+            replace_suffix.chars().count(),
+        );
+        let sanitized_replacement = sanitize_control_chars(&state.find_replace.replacement);
+        let visible_replacement = visible_input_slice(
+            &sanitized_replacement,
+            bar_state.replacement_cursor,
+            replace_input_width,
+        );
         let row1 = Line::from(vec![
-            Span::styled(" Replace: ", muted_style),
-            Span::styled(
-                sanitize_control_chars(&state.find_replace.replacement),
-                replace_style,
-            ),
-            Span::styled(" [Enter: Replace] [Ctrl+Enter: All]", muted_style),
+            Span::styled(replace_prefix, muted_style),
+            Span::styled(visible_replacement, replace_style),
+            Span::styled(replace_suffix, muted_style),
         ]);
         lines.push(row1);
     }
@@ -121,10 +176,21 @@ pub fn handle_find_bar_key(
         return Ok(false);
     }
 
+    let disallowed_mods = KeyModifiers::CONTROL
+        | KeyModifiers::ALT
+        | KeyModifiers::SUPER
+        | KeyModifiers::HYPER
+        | KeyModifiers::META;
+    let unmodified = !key.modifiers.intersects(disallowed_mods);
+    let editing_replacement =
+        state.overlay == OverlayMode::Replace && bar_state.focus == FindFocus::Replacement;
+
     match key.code {
         KeyCode::Esc => {
             state.overlay = OverlayMode::None;
             bar_state.focus = FindFocus::Query;
+            bar_state.query_cursor = None;
+            bar_state.replacement_cursor = None;
             Ok(true)
         }
         KeyCode::Tab | KeyCode::BackTab => {
@@ -141,6 +207,8 @@ pub fn handle_find_bar_key(
                 state.dispatch(Action::SelectAllOccurrences)?;
                 state.overlay = OverlayMode::None;
                 bar_state.focus = FindFocus::Query;
+                bar_state.query_cursor = None;
+                bar_state.replacement_cursor = None;
                 Ok(true)
             } else if key.modifiers.contains(KeyModifiers::CONTROL)
                 && state.overlay == OverlayMode::Replace
@@ -193,56 +261,109 @@ pub fn handle_find_bar_key(
                 _ => Ok(!should_pass_through(key, state)),
             }
         }
-        KeyCode::Backspace => {
-            let editing_replacement =
-                state.overlay == OverlayMode::Replace && bar_state.focus == FindFocus::Replacement;
-            if editing_replacement {
-                state.find_replace.replacement.pop();
-            } else {
-                state.find_replace.query.pattern.pop();
+        KeyCode::Left if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            let pos = cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = pos.saturating_sub(1);
+            *cursor = if new_pos == len { None } else { Some(new_pos) };
+            Ok(true)
+        }
+        KeyCode::Right if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            let pos = cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = (pos + 1).min(len);
+            *cursor = if new_pos == len { None } else { Some(new_pos) };
+            Ok(true)
+        }
+        KeyCode::Home if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            *cursor = if len == 0 { None } else { Some(0) };
+            Ok(true)
+        }
+        KeyCode::End if unmodified => {
+            let (_, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            *cursor = None;
+            Ok(true)
+        }
+        KeyCode::Backspace if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            let pos = cursor.map_or(len, |idx| idx.min(len));
+            if pos > 0 {
+                let remove_pos = pos - 1;
+                let byte_idx = char_to_byte_idx(input, remove_pos);
+                input.remove(byte_idx);
+                let new_len = len - 1;
+                *cursor = if remove_pos == new_len {
+                    None
+                } else {
+                    Some(remove_pos)
+                };
+            } else if len == 0 {
+                *cursor = None;
+            }
+            if !editing_replacement {
                 refresh_find_matches(state)?;
             }
             Ok(true)
         }
-        KeyCode::Delete
-        | KeyCode::Left
-        | KeyCode::Right
-        | KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::Home
-        | KeyCode::End
-        | KeyCode::PageUp
-        | KeyCode::PageDown
-            if !key.modifiers.intersects(
-                KeyModifiers::CONTROL
-                    | KeyModifiers::ALT
-                    | KeyModifiers::SUPER
-                    | KeyModifiers::HYPER
-                    | KeyModifiers::META,
-            ) =>
-        {
-            Ok(true)
-        }
-        KeyCode::Char(c)
-            if !key.modifiers.intersects(
-                KeyModifiers::CONTROL
-                    | KeyModifiers::ALT
-                    | KeyModifiers::SUPER
-                    | KeyModifiers::HYPER
-                    | KeyModifiers::META,
-            ) =>
-        {
-            let editing_replacement =
-                state.overlay == OverlayMode::Replace && bar_state.focus == FindFocus::Replacement;
-            if editing_replacement {
-                state.find_replace.replacement.push(c);
+        KeyCode::Delete if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            let pos = cursor.map_or(len, |idx| idx.min(len));
+            if pos < len {
+                let byte_idx = char_to_byte_idx(input, pos);
+                input.remove(byte_idx);
+                let new_len = len - 1;
+                *cursor = if pos >= new_len { None } else { Some(pos) };
             } else {
-                state.find_replace.query.pattern.push(c);
+                *cursor = None;
+            }
+            if !editing_replacement {
                 refresh_find_matches(state)?;
             }
             Ok(true)
         }
+        KeyCode::Char(c) if unmodified => {
+            let (input, cursor) = active_input_mut(state, bar_state, editing_replacement);
+            let len = input.chars().count();
+            let pos = cursor.map_or(len, |idx| idx.min(len));
+            if pos == len {
+                input.push(c);
+                *cursor = None;
+            } else {
+                let byte_idx = char_to_byte_idx(input, pos);
+                input.insert(byte_idx, c);
+                *cursor = Some(pos + 1);
+            }
+            if !editing_replacement {
+                refresh_find_matches(state)?;
+            }
+            Ok(true)
+        }
+        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown if unmodified => Ok(true),
         _ => Ok(!should_pass_through(key, state)),
+    }
+}
+
+fn active_input_mut<'a>(
+    state: &'a mut EditorState,
+    bar_state: &'a mut FindBarState,
+    editing_replacement: bool,
+) -> (&'a mut String, &'a mut Option<usize>) {
+    if editing_replacement {
+        (
+            &mut state.find_replace.replacement,
+            &mut bar_state.replacement_cursor,
+        )
+    } else {
+        (
+            &mut state.find_replace.query.pattern,
+            &mut bar_state.query_cursor,
+        )
     }
 }
 
@@ -660,5 +781,143 @@ mod tests {
 
         assert_eq!(state.find_replace.query.pattern, pattern);
         assert_eq!(state.find_replace.replacement, replacement);
+    }
+
+    #[test]
+    fn find_bar_supports_cursor_editing_and_horizontal_scroll() {
+        let mut state = EditorState::new(AppConfig::default()).unwrap();
+        state.insert_text("fxo alpha xo beta xoz");
+        state.overlay = OverlayMode::Replace;
+        let mut bar_state = FindBarState::default();
+
+        let send = |code: KeyCode,
+                    modifiers: KeyModifiers,
+                    state: &mut EditorState,
+                    bar_state: &mut FindBarState| {
+            let handled =
+                handle_find_bar_key(KeyEvent::new(code, modifiers), state, bar_state).unwrap();
+            assert!(handled);
+        };
+
+        for ch in ['f', 'o'] {
+            send(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+                &mut state,
+                &mut bar_state,
+            );
+        }
+        assert_eq!(state.find_replace.query.pattern, "fo");
+        assert_eq!(bar_state.query_cursor, None);
+        assert_eq!(state.find_replace.matches.len(), 0);
+
+        send(
+            KeyCode::Left,
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(bar_state.query_cursor, Some(1));
+        send(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(state.find_replace.query.pattern, "fxo");
+        assert_eq!(bar_state.query_cursor, Some(2));
+        assert_eq!(state.find_replace.matches.len(), 1);
+
+        send(
+            KeyCode::Home,
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(bar_state.query_cursor, Some(0));
+        send(
+            KeyCode::Delete,
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(state.find_replace.query.pattern, "xo");
+        assert_eq!(bar_state.query_cursor, Some(0));
+        assert_eq!(state.find_replace.matches.len(), 3);
+
+        send(KeyCode::End, KeyModifiers::NONE, &mut state, &mut bar_state);
+        assert_eq!(bar_state.query_cursor, None);
+        send(
+            KeyCode::Char('z'),
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(state.find_replace.query.pattern, "xoz");
+        assert_eq!(bar_state.query_cursor, None);
+        assert_eq!(state.find_replace.matches.len(), 1);
+
+        send(KeyCode::Tab, KeyModifiers::NONE, &mut state, &mut bar_state);
+        assert_eq!(bar_state.focus, FindFocus::Replacement);
+        for ch in ['a', 'b'] {
+            send(
+                KeyCode::Char(ch),
+                KeyModifiers::NONE,
+                &mut state,
+                &mut bar_state,
+            );
+        }
+        send(
+            KeyCode::Left,
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        send(
+            KeyCode::Char('1'),
+            KeyModifiers::NONE,
+            &mut state,
+            &mut bar_state,
+        );
+        assert_eq!(state.find_replace.replacement, "a1b");
+        assert_eq!(bar_state.replacement_cursor, Some(2));
+
+        // Horizontal scroll with a 60-char query ending in "needle"
+        state.find_replace.query.pattern = format!("{}needle", "a".repeat(54));
+        assert_eq!(state.find_replace.query.pattern.chars().count(), 60);
+        bar_state.query_cursor = None;
+
+        let backend = TestBackend::new(30, 2);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 30, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..30).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row0.contains("needle"), "row0 was: {row0:?}");
+
+        // Narrow widths and multi-byte UTF-8 must never panic
+        state.find_replace.query.pattern = "αβγδεζηθικλμνξοπρστυφχψω".to_string();
+        state.find_replace.replacement = "日本語テスト文字列".to_string();
+        bar_state.query_cursor = Some(99);
+        bar_state.replacement_cursor = Some(99);
+        for (width, height) in [(20, 2), (1, 1), (0, 0)] {
+            let backend = TestBackend::new(width.max(1), height.max(1));
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_find_bar(frame, Rect::new(0, 0, width, height), &state, bar_state);
+                })
+                .unwrap();
+        }
+
+        // Esc resets focus and both cursors
+        send(KeyCode::Esc, KeyModifiers::NONE, &mut state, &mut bar_state);
+        assert_eq!(state.overlay, OverlayMode::None);
+        assert_eq!(bar_state.focus, FindFocus::Query);
+        assert_eq!(bar_state.query_cursor, None);
+        assert_eq!(bar_state.replacement_cursor, None);
     }
 }
