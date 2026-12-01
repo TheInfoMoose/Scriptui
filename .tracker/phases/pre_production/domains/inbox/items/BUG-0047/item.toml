@@ -2,11 +2,11 @@
 id = "BUG-0047"
 type = "bug"
 title = "markdown.rs ref-def heuristic skips paragraph continuations and autolink_cursor misses NodeValue::Image"
-status = "pending"
+status = "closed"
 severity = "low"
 scope_ref = "inbox"
 created_at = "2026-11-25T04:11:08Z"
-updated_at = "2026-11-25T04:11:18Z"
+updated_at = "2026-12-01T04:46:08Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "13c7725"
+summary = "Preserved paragraph continuations and advanced autolink_cursor past NodeValue::Image in STEP 19B"

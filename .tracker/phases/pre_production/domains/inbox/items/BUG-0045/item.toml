@@ -2,11 +2,11 @@
 id = "BUG-0045"
 type = "bug"
 title = "switch_spell_locale after spell_enabled=false startup clobbers existing personal.dic on add"
-status = "pending"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-11-25T04:08:45Z"
-updated_at = "2026-11-25T04:11:18Z"
+updated_at = "2026-12-01T04:46:12Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "8b3eeb7"
+summary = "Loaded personal.dic on switch_spell_locale after disabled startup in STEP 19C"

@@ -2,11 +2,11 @@
 id = "BUG-0048"
 type = "bug"
 title = "Fix wall-clock 500ms threshold flake in large_file_cached_analysis_and_viewport_render_responsiveness"
-status = "pending"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-11-25T17:47:49Z"
-updated_at = "2026-11-25T17:47:49Z"
+updated_at = "2026-12-01T04:46:03Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "ca06b36"
+summary = "Cached WrappedLayout and eliminated per-frame analysis clones in STEP 19A"
