@@ -4,17 +4,22 @@ schema_version = 2
 id = "TASK-0112"
 type = "task"
 title = "tui"
-status = "open"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-01T21:36:03Z"
-updated_at = "2026-12-01T21:36:03Z"
+updated_at = "2026-12-01T21:40:48Z"
 source_ref = "STEP 23A"
 
 [effort]
-logged_time_minutes = 0
+logged_time_minutes = 2
 iteration_count = 1
+last_timer_session = "TASK-0112@2026-12-01T21:38:09Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "35bce17"
+summary = "STEP 23A: Cursor-Aware Bracketed Paste & `FindBarState` Cursor Reset in `app.rs` (phased check PASS)"
