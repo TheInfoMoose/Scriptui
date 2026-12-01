@@ -45,6 +45,29 @@ fn is_blocking_modal(overlay: OverlayMode) -> bool {
     )
 }
 
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn insert_at_overlay_cursor(target: &mut String, cursor: &mut Option<usize>, text: &str) {
+    let char_len = target.chars().count();
+    let pos = cursor.map_or(char_len, |idx| idx.min(char_len));
+    let added = text.chars().count();
+    if added > 0 {
+        let byte_idx = char_to_byte_idx(target, pos);
+        target.insert_str(byte_idx, text);
+    }
+    let new_len = char_len + added;
+    let new_pos = pos + added;
+    *cursor = if new_pos >= new_len {
+        None
+    } else {
+        Some(new_pos)
+    };
+}
+
 fn poll_and_read_event<P, R>(poll_fn: P, read_fn: R) -> io::Result<Option<Event>>
 where
     P: FnOnce() -> io::Result<bool>,
@@ -233,6 +256,12 @@ impl TuiApp {
         });
     }
 
+    fn reset_find_bar_state(&mut self) {
+        self.find_bar.focus = FindFocus::Query;
+        self.find_bar.query_cursor = None;
+        self.find_bar.replacement_cursor = None;
+    }
+
     fn sync_find_bar_state(&mut self, prev_overlay: OverlayMode, prev_buffer_id: usize) {
         let buffer_changed = self.state.buffers.active().id != prev_buffer_id;
         let overlay_changed = self.state.overlay != prev_overlay;
@@ -244,12 +273,12 @@ impl TuiApp {
             self.state.find_replace.matches.clear();
             self.state.find_replace.active_match = None;
             if involves_find_overlay {
-                self.find_bar.focus = FindFocus::Query;
+                self.reset_find_bar_state();
             }
         }
 
         if overlay_changed && involves_find_overlay {
-            self.find_bar.focus = FindFocus::Query;
+            self.reset_find_bar_state();
         }
     }
 
@@ -342,7 +371,7 @@ impl TuiApp {
                     self.state.dispatch(Action::OpenCommandPalette)?;
                 }
                 Action::OpenFind | Action::OpenReplace => {
-                    self.find_bar.focus = FindFocus::Query;
+                    self.reset_find_bar_state();
                     self.state.dispatch(action)?;
                 }
                 Action::NextBuffer
@@ -355,7 +384,7 @@ impl TuiApp {
                     if matches!(prev_overlay, OverlayMode::Find | OverlayMode::Replace)
                         || matches!(self.state.overlay, OverlayMode::Find | OverlayMode::Replace)
                     {
-                        self.find_bar.focus = FindFocus::Query;
+                        self.reset_find_bar_state();
                     }
                 }
                 other => {
@@ -449,7 +478,11 @@ impl TuiApp {
                 self.follow_cursor = true;
             }
             OverlayMode::Find => {
-                self.state.find_replace.query.pattern.push_str(&single_line);
+                insert_at_overlay_cursor(
+                    &mut self.state.find_replace.query.pattern,
+                    &mut self.find_bar.query_cursor,
+                    &single_line,
+                );
                 match self.state.update_find_matches() {
                     Ok(_) => {}
                     Err(ScriptuiError::InvalidRegex { pattern, source }) => {
@@ -463,9 +496,17 @@ impl TuiApp {
             }
             OverlayMode::Replace => {
                 if self.find_bar.focus == FindFocus::Replacement {
-                    self.state.find_replace.replacement.push_str(&single_line);
+                    insert_at_overlay_cursor(
+                        &mut self.state.find_replace.replacement,
+                        &mut self.find_bar.replacement_cursor,
+                        &single_line,
+                    );
                 } else {
-                    self.state.find_replace.query.pattern.push_str(&single_line);
+                    insert_at_overlay_cursor(
+                        &mut self.state.find_replace.query.pattern,
+                        &mut self.find_bar.query_cursor,
+                        &single_line,
+                    );
                     match self.state.update_find_matches() {
                         Ok(_) => {}
                         Err(ScriptuiError::InvalidRegex { pattern, source }) => {
@@ -479,11 +520,19 @@ impl TuiApp {
                 }
             }
             OverlayMode::CommandPalette => {
-                self.state.palette.query.push_str(&single_line);
+                insert_at_overlay_cursor(
+                    &mut self.state.palette.query,
+                    &mut self.state.palette.query_cursor,
+                    &single_line,
+                );
                 self.state.palette.selected_index = 0;
             }
             OverlayMode::OpenFilePrompt | OverlayMode::SaveAsPrompt => {
-                self.state.file_prompt_input.push_str(&single_line);
+                insert_at_overlay_cursor(
+                    &mut self.state.file_prompt_input,
+                    &mut self.state.file_prompt_cursor,
+                    &single_line,
+                );
             }
             OverlayMode::SpellQuickFix
             | OverlayMode::ConfirmQuit
@@ -1380,5 +1429,172 @@ mod tests {
             "expected handler error to be captured in status_message, got {:?}",
             app.state.status_message
         );
+    }
+
+    #[test]
+    fn paste_inserts_at_overlay_cursor_and_advances_cursor() {
+        let cli = Cli {
+            command: None,
+            theme: None,
+            locale: None,
+            files: Vec::new(),
+        };
+        let mut app = TuiApp::from_cli(&cli).expect("TuiApp should initialize from CLI");
+
+        // Find overlay: insert at char index 2
+        app.state.overlay = OverlayMode::Find;
+        app.state.find_replace.query.pattern = "abcd".to_string();
+        app.find_bar.query_cursor = Some(2);
+        app.handle_paste_event("XY")
+            .expect("paste in Find should succeed");
+        assert_eq!(app.state.find_replace.query.pattern, "abXYcd");
+        assert_eq!(app.find_bar.query_cursor, Some(4));
+
+        // Replace overlay with Replacement focus: multi-byte char + CRLF flattening
+        app.state.overlay = OverlayMode::Replace;
+        app.find_bar.focus = FindFocus::Replacement;
+        app.state.find_replace.replacement = "café".to_string();
+        app.find_bar.replacement_cursor = Some(2);
+        app.handle_paste_event("1\r\n2")
+            .expect("paste in Replace replacement should succeed");
+        assert_eq!(app.state.find_replace.replacement, "ca1 2fé");
+        assert_eq!(app.find_bar.replacement_cursor, Some(5));
+
+        // Command Palette overlay: insert at char index 1 and reset selected_index
+        app.state.overlay = OverlayMode::CommandPalette;
+        app.state.palette.query = "abcd".to_string();
+        app.state.palette.query_cursor = Some(1);
+        app.state.palette.selected_index = 3;
+        app.handle_paste_event("Z")
+            .expect("paste in CommandPalette should succeed");
+        assert_eq!(app.state.palette.query, "aZbcd");
+        assert_eq!(app.state.palette.query_cursor, Some(2));
+        assert_eq!(app.state.palette.selected_index, 0);
+
+        // OpenFilePrompt overlay: insert at char index 2
+        app.state.overlay = OverlayMode::OpenFilePrompt;
+        app.state.file_prompt_input = "abcd".to_string();
+        app.state.file_prompt_cursor = Some(2);
+        app.handle_paste_event("XY")
+            .expect("paste in OpenFilePrompt should succeed");
+        assert_eq!(app.state.file_prompt_input, "abXYcd");
+        assert_eq!(app.state.file_prompt_cursor, Some(4));
+
+        // Pasting with cursor None appends at end and keeps cursor None
+        app.state.file_prompt_cursor = None;
+        app.handle_paste_event("!")
+            .expect("paste at end should succeed");
+        assert_eq!(app.state.file_prompt_input, "abXYcd!");
+        assert_eq!(app.state.file_prompt_cursor, None);
+
+        // Empty paste leaves string unchanged and normalizes out-of-bounds cursor to None
+        app.state.file_prompt_cursor = Some(99);
+        app.handle_paste_event("")
+            .expect("empty paste should succeed");
+        assert_eq!(app.state.file_prompt_input, "abXYcd!");
+        assert_eq!(app.state.file_prompt_cursor, None);
+    }
+
+    #[test]
+    fn find_bar_cursors_reset_on_passthrough_overlay_and_buffer_switch() {
+        let cli = Cli {
+            command: None,
+            theme: None,
+            locale: None,
+            files: Vec::new(),
+        };
+        let mut app = TuiApp::from_cli(&cli).expect("TuiApp should initialize from CLI");
+        let mut clipboard_buf = Vec::new();
+
+        // 1. Pass-through Ctrl+P (OpenCommandPalette) from Replace resets both cursors
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+H should open Replace");
+        assert_eq!(app.state.overlay, OverlayMode::Replace);
+        app.state.find_replace.query.pattern = "abc".to_string();
+        app.state.find_replace.replacement = "xyz".to_string();
+        app.find_bar.query_cursor = Some(1);
+        app.find_bar.replacement_cursor = Some(1);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+P pass-through should open CommandPalette");
+        assert_eq!(app.state.overlay, OverlayMode::CommandPalette);
+        assert_eq!(app.find_bar.query_cursor, None);
+        assert_eq!(app.find_bar.replacement_cursor, None);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut clipboard_buf,
+        )
+        .expect("Esc should close CommandPalette");
+        assert_eq!(app.state.overlay, OverlayMode::None);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('f'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+F should open Find");
+        assert_eq!(app.state.overlay, OverlayMode::Find);
+        assert_eq!(app.find_bar.query_cursor, None);
+        assert_eq!(app.find_bar.replacement_cursor, None);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE),
+            &mut clipboard_buf,
+        )
+        .expect("typing in Find should append to end");
+        assert_eq!(app.state.find_replace.query.pattern, "abcd");
+
+        // 2. Pass-through Ctrl+O (OpenFilePrompt) from Replace resets both cursors
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+H should open Replace");
+        assert_eq!(app.state.overlay, OverlayMode::Replace);
+        app.find_bar.query_cursor = Some(1);
+        app.find_bar.replacement_cursor = Some(1);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+O pass-through should open OpenFilePrompt");
+        assert_eq!(app.state.overlay, OverlayMode::OpenFilePrompt);
+        assert_eq!(app.find_bar.query_cursor, None);
+        assert_eq!(app.find_bar.replacement_cursor, None);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            &mut clipboard_buf,
+        )
+        .expect("Esc should close OpenFilePrompt");
+        assert_eq!(app.state.overlay, OverlayMode::None);
+
+        // 3. Buffer switch via Ctrl+PageDown (NextBuffer) resets both cursors
+        app.state
+            .dispatch(Action::NewBuffer)
+            .expect("NewBuffer should create a second buffer");
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+H should open Replace");
+        assert_eq!(app.state.overlay, OverlayMode::Replace);
+        app.find_bar.query_cursor = Some(1);
+        app.find_bar.replacement_cursor = Some(1);
+
+        app.handle_key_event(
+            KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL),
+            &mut clipboard_buf,
+        )
+        .expect("Ctrl+PageDown should switch to next buffer");
+        assert_eq!(app.find_bar.query_cursor, None);
+        assert_eq!(app.find_bar.replacement_cursor, None);
     }
 }
