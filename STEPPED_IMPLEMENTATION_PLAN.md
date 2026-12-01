@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 22):** Resolve the remaining actionable pre-release backlog: active-tab scrolling with overflow indicators in the tab bar (`BUG-0033`), `Ctrl+Shift+L` (`Action::SelectAllOccurrences`) cursor-word and selection seeding (`BUG-0033`), cursor editing and horizontal input scrolling in file prompt, command palette, and find/replace overlays (`BUG-0033`), tightened TUI integration test assertions for narrow-viewport overlays, non-default `--locale` override, and regex metacharacters (`TASK-0057`, `TASK-0058`, `TASK-0059`), and Keep a Changelog link definitions in `CHANGELOG.md` (`TASK-0049`).
+**Phase goal (Phase 23):** Fix the four overlay input defects surfaced in the Phase 22 review: cursor-aware bracketed paste in Find/Replace, Command Palette, and File Prompt (`BUG-0052`), `FindBarState` cursor reset on pass-through overlay/buffer switches (`BUG-0053`), display-width-aware horizontal input scrolling for CJK/wide characters (`BUG-0054`), and visual cursor cell highlighting across all three overlay inputs (`BUG-0055`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,12 +28,9 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 22A** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
-| 2 | **STEP 22B** | `/goal` | core | `crates/scriptui-core/src/editor.rs` | — |
-| 3 | **STEP 22C** | `/goal` | core,tui | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` | STEP 22B |
-| 4 | **STEP 22D** | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` | — |
-| 5 | **STEP 22E** | `/goal` | tui | `crates/scriptui-tui/tests/tui_integration.rs` | — |
-| 6 | **STEP 22F** | `/goal` | docs | `CHANGELOG.md` | — |
+| 1 | **STEP 23A** | `/goal` | tui | `crates/scriptui-tui/src/app.rs` | — |
+| 2 | **STEP 23B** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` | — |
+| 3 | **STEP 23C** | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` | — |
 
 ### Completed
 
@@ -122,6 +119,12 @@
 | **STEP 21B** | Done (`2c27c18`) | `/goal` | core | `crates/scriptui-core/src/preview.rs`, `crates/scriptui-tui/src/preview_pane.rs` |
 | **STEP 21C** | Done (`6076bd5`) | `/goal` | core | `crates/scriptui-core/src/spell.rs` |
 | **STEP 21D** | Done (`49a368e`) | `/goal` | tui | `crates/scriptui-tui/src/terminal.rs`, `crates/scriptui-tui/src/app.rs` |
+| **STEP 22A** | Done (`70189fc`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
+| **STEP 22B** | Done (`f7b18a2`) | `/goal` | core | `crates/scriptui-core/src/editor.rs` |
+| **STEP 22C** | Done (`8f331c7`) | `/goal` | core,tui | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` |
+| **STEP 22D** | Done (`6786eb7`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` |
+| **STEP 22E** | Done (`7f10e68`) | `/goal` | tui | `crates/scriptui-tui/tests/tui_integration.rs` |
+| **STEP 22F** | Done (`603607a`) | `/goal` | docs | `CHANGELOG.md` |
 
 ### Future phases
 
@@ -3204,6 +3207,195 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE '^\[Unreleased\]: https://github\.com/TheInfoMoose/Scriptui/compare/v0\.1\.0\.\.\.HEAD$' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 23 Step Blocks
+
+### STEP 23A: Cursor-Aware Bracketed Paste & `FindBarState` Cursor Reset in `app.rs`
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 23A: Insert bracketed paste at the active overlay char cursor in Find/Replace, Command Palette, and File Prompt, and reset `FindBarState` cursors on overlay/buffer transitions in `app.rs` (Advances: BUG-0052, BUG-0053).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/app.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/app.rs:236-255 (`sync_find_bar_state`)
+  - crates/scriptui-tui/src/app.rs:340-361 (`OpenFind`, `OpenReplace`, buffer switch actions)
+  - crates/scriptui-tui/src/app.rs:442-494 (`handle_paste_event`)
+  - crates/scriptui-tui/src/find_bar.rs:19-33 (`FindBarState`, `char_to_byte_idx`)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change `EditorState` public fields or keymap bindings.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Pasting text while a Find/Replace, Command Palette, or File Prompt overlay is open inserts at the current cursor position and advances that cursor; switching overlays or buffers via pass-through shortcuts resets both `FindBarState` cursors so reopening Find/Replace starts typing at the end.
+
+Contract & Behavior:
+  1. `TuiApp::handle_paste_event` (`crates/scriptui-tui/src/app.rs`):
+     - Keep existing line-ending normalization (`\r\n` and `\r` -> `\n`) and single-line flattening (`\n` -> `" "`) for overlays.
+     - For `OverlayMode::Find` (target `find_replace.query.pattern`, cursor `find_bar.query_cursor`), `OverlayMode::Replace` with `FindFocus::Query` (same), `OverlayMode::Replace` with `FindFocus::Replacement` (target `find_replace.replacement`, cursor `find_bar.replacement_cursor`), `OverlayMode::CommandPalette` (target `palette.query`, cursor `palette.query_cursor`), and `OverlayMode::OpenFilePrompt | OverlayMode::SaveAsPrompt` (target `file_prompt_input`, cursor `file_prompt_cursor`):
+       - Interpret cursor `None` as end of string (`len = target.chars().count()`), and `Some(idx)` clamped to `idx.min(len)`.
+       - Insert `single_line` at the UTF-8 byte boundary corresponding to that char index (never slicing inside a multi-byte scalar).
+       - Advance the cursor by `single_line.chars().count()`; store `None` if the new position equals the updated char length, otherwise `Some(new_pos)`.
+       - When `single_line` is empty, leave the string unchanged and normalize/clamp the cursor (`None` if at end).
+     - Keep `update_find_matches()` and `InvalidRegex` status handling for Find and Replace-Query pastes, and keep `palette.selected_index = 0` for Command Palette pastes.
+  2. `TuiApp::sync_find_bar_state` and `TuiApp::handle_key_event` (`crates/scriptui-tui/src/app.rs`):
+     - Whenever `self.find_bar.focus` is reset to `FindFocus::Query` on overlay change, buffer switch (`NextBuffer`, `PrevBuffer`, `CloseBuffer`, `NewBuffer`, or mouse tab switch via `sync_find_bar_state`), or `Action::OpenFind | Action::OpenReplace`, also reset `self.find_bar.query_cursor = None` and `self.find_bar.replacement_cursor = None`.
+
+Must still work:
+  - Pasting into `OverlayMode::None` still inserts multi-line normalized text into the active document and sets `follow_cursor = true`.
+  - Pasting into `SpellQuickFix`, `ConfirmQuit`, and `ConfirmCloseBuffer` remains a no-op.
+  - Existing Find/Replace regex error reporting on paste and Command Palette selection reset remain intact.
+
+Drops: none
+
+Tests:
+  - `paste_inserts_at_overlay_cursor_and_advances_cursor`: in `app.rs`, open Find (`"abcd"`, `query_cursor = Some(2)`), paste `"XY"` -> pattern is `"abXYcd"`, `query_cursor == Some(4)`; switch to Replace with `FindFocus::Replacement` (`"café"`, `replacement_cursor = Some(2)`), paste `"1\r\n2"` -> replacement is `"ca1 2fé"`, `replacement_cursor == Some(5)`; open Command Palette (`"abcd"`, `query_cursor = Some(1)`), paste `"Z"` -> query is `"aZbcd"`, `query_cursor == Some(2)`, `selected_index == 0`; open OpenFilePrompt (`"abcd"`, `file_prompt_cursor = Some(2)`), paste `"XY"` -> input is `"abXYcd"`, `file_prompt_cursor == Some(4)`; pasting with cursor `None` appends at end and keeps cursor `None`.
+  - `find_bar_cursors_reset_on_passthrough_overlay_and_buffer_switch`: in `app.rs`, open Replace, set `query_cursor = Some(1)` and `replacement_cursor = Some(1)`, trigger pass-through `Ctrl+P` (`OpenCommandPalette`), then `Esc`, then `Ctrl+F` (`OpenFind`) -> both `query_cursor` and `replacement_cursor` are `None` and typing appends to the end; repeat with `Ctrl+O` (`OpenFilePrompt`) and with two buffers switching via `Ctrl+PageDown` (`NextBuffer`) -> both cursors reset to `None`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn paste_inserts_at_overlay_cursor_and_advances_cursor' crates/scriptui-tui/src/app.rs && grep -qE 'fn find_bar_cursors_reset_on_passthrough_overlay_and_buffer_switch' crates/scriptui-tui/src/app.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 23B: Display-Width Input Scrolling & Visual Cursor Indicator in `modals.rs` and `palette.rs`
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 23B: Scroll File Prompt and Command Palette inputs by terminal display width (fixing CJK/wide clipping) and render a visible cursor highlight cell in `modals.rs` and `palette.rs` (Advances: BUG-0054, BUG-0055).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/modals.rs
+  - crates/scriptui-tui/src/palette.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:47-61 (`truncate_to_width` display-width pattern)
+  - crates/scriptui-tui/src/viewport.rs:406-441 (`palette.cursor_fg` / `palette.cursor_bg` cursor styling)
+  - crates/scriptui-tui/src/modals.rs:244-302 (`visible_input_slice`, `render_file_prompt`)
+  - crates/scriptui-tui/src/palette.rs:203-288 (`visible_input_slice`, `render_command_palette`)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not add new crate dependencies to `Cargo.toml`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: File Prompt and Command Palette inputs scroll by terminal display columns so double-width CJK/wide characters never clip the cursor or tail, and both render a theme-colored cursor cell at the current insertion point.
+
+Contract & Behavior:
+  1. Display-width-aware horizontal windowing (`modals.rs::render_file_prompt` and `palette.rs::render_command_palette`):
+     - Measure each sanitized character's terminal column width using display width (e.g., `scriptui_core::char_display_width(ch, 0, 1)` or `Span::raw(ch_str).width()`, consistent with `chrome.rs::truncate_to_width`), never `chars().count()`.
+     - Available column budget is `usize::from(inner.width)` for File Prompt and `usize::from(inner.width.saturating_sub(2))` (after `"> "`) for Command Palette.
+     - Compute the visible window `[start..end]` so that:
+       - The cursor position (`cursor.map_or(len, |i| i.min(len))`) is always included in the visible window.
+       - The total rendered display width of the visible text plus the trailing 1-column cursor cell (when `cursor_pos == len`) does not exceed `max_cols`.
+       - When `cursor_pos < len`, the character at `cursor_pos` fits inside `max_cols` (unless that single character's width exceeds `max_cols`, in which case render safely without panic or overflow).
+       - When `max_cols == 0`, render empty input without panicking.
+  2. Visual cursor rendering (`modals.rs` and `palette.rs`):
+     - Style the cursor cell using `Style::default().fg(rgb_to_color(palette.cursor_fg)).bg(rgb_to_color(palette.cursor_bg))`.
+     - When `cursor_pos < len` (mid-string): split the visible slice into up to three spans — prefix (`base_style`), the single character at `cursor_pos` (`cursor_style`), and suffix (`base_style`).
+     - When `cursor_pos == len` (at end): render the visible slice with `base_style` followed by a `" "` span with `cursor_style` (when `max_cols >= 1`).
+
+Must still work:
+  - ASCII horizontal scrolling in `file_prompt_supports_cursor_editing_and_horizontal_scroll` (`"tail.md"` visible in 20x5) and `palette_supports_cursor_editing_and_horizontal_scroll` (`"omega"` visible in 20x6).
+  - Control character sanitization via `sanitize_control_chars` and palette entry filtering/selection rendering.
+  - Zero-size and ultra-narrow terminals `(0, 0)`, `(1, 1)`, `(3, 3)` render without panicking.
+
+Drops: none
+
+Tests:
+  - `file_prompt_display_width_scroll_and_cursor_highlight` (`modals.rs`):
+    1. Render `OpenFilePrompt` in a `20x5` `TestBackend` (`inner.width == 18`) with 14 double-width CJK chars ending in `'終'` (28 display cols) and `file_prompt_cursor = None` -> `'終'` is visible inside the inner row, the cell immediately after `'終'` has `bg == rgb_to_color(palette.cursor_bg)` and `fg == rgb_to_color(palette.cursor_fg)`, and the right border cell at `x = 19` is intact.
+    2. Render `OpenFilePrompt` with `"abcde"` and `file_prompt_cursor = Some(2)` -> cell showing `'c'` has `cursor_bg`/`cursor_fg`, while `'b'` and `'d'` keep `base_style` (`bg == rgb_to_color(palette.surface)`).
+    3. Render CJK input at `(0, 0)`, `(1, 1)`, and `(3, 3)` without panic.
+  - `palette_display_width_scroll_and_cursor_highlight` (`palette.rs`):
+    1. Render `CommandPalette` in a `20x6` `TestBackend` (`inner.width == 18`, input budget `16` after `"> "`) with 14 double-width CJK chars ending in `'終'` and `query_cursor = None` -> `'終'` is visible on the prompt row, the trailing cursor cell has `cursor_bg`/`cursor_fg`, and the right border cell at `x = 19` is intact.
+    2. Render `CommandPalette` with `"theme"` and `query_cursor = Some(2)` -> cell showing `'e'` (at index 2) has `cursor_bg`/`cursor_fg`, while adjacent chars keep `base_style`.
+    3. Render CJK query at `(0, 0)`, `(3, 3)`, and `(20, 5)` without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn file_prompt_display_width_scroll_and_cursor_highlight' crates/scriptui-tui/src/modals.rs && grep -qE 'fn palette_display_width_scroll_and_cursor_highlight' crates/scriptui-tui/src/palette.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 23C: Display-Width Input Scrolling & Focused Cursor Indicator in `find_bar.rs`
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 23C: Scroll Find/Replace query and replacement inputs by terminal display width so CJK/wide inputs never push badges off-screen, and render a visual cursor indicator on the focused field in `find_bar.rs` (Advances: BUG-0054, BUG-0055).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/find_bar.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:47-61 (`truncate_to_width` display-width pattern)
+  - crates/scriptui-tui/src/viewport.rs:406-441 (`palette.cursor_fg` / `palette.cursor_bg` cursor styling)
+  - crates/scriptui-tui/src/find_bar.rs:34-168 (`visible_input_slice`, `available_input_width`, `render_find_bar`)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not add new crate dependencies to `Cargo.toml`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Find and Replace input fields scroll by terminal display columns so double-width CJK/wide text never overflows into or clips the match counter and toggle badges, and the currently focused input field renders a theme-colored cursor highlight cell.
+
+Contract & Behavior:
+  1. Display-width-aware horizontal windowing (`find_bar.rs::render_find_bar`):
+     - Measure sanitized character widths by terminal display columns (e.g., `scriptui_core::char_display_width(ch, 0, 1)` or `Span::raw(ch_str).width()`), not `chars().count()`.
+     - Keep `query_input_width` and `replace_input_width` budgets from `available_input_width`.
+     - Ensure the visible slice for each field — including the 1-column trailing cursor space when that field is focused and its cursor is at the end — never exceeds its column budget in total display width, and always keeps the active cursor position visible.
+     - When `max_cols == 0` or the single cursor char is wider than `max_cols`, render safely without panic or overflow.
+  2. Focused-only visual cursor rendering (`find_bar.rs::render_find_bar`):
+     - Define `cursor_style = Style::default().fg(rgb_to_color(palette.cursor_fg)).bg(rgb_to_color(palette.cursor_bg))`.
+     - Render the cursor highlight ONLY on the focused field:
+       - Query field is focused when `state.overlay == OverlayMode::Find || bar_state.focus == FindFocus::Query`.
+       - Replacement field is focused when `state.overlay == OverlayMode::Replace && bar_state.focus == FindFocus::Replacement`.
+     - For the focused field: when `cursor_pos < len`, style the character at `cursor_pos` with `cursor_style` and surrounding text with the field's active style (`query_style` / `replace_style`); when `cursor_pos == len`, append a `" "` span styled with `cursor_style` (if `max_cols >= 1`).
+     - For the unfocused field (e.g., query row while editing replacement, or replacement row while editing query): render the visible slice with `base_style` and NO cursor highlight cell.
+
+Must still work:
+  - Existing ASCII horizontal scroll test in `find_bar_supports_cursor_editing_and_horizontal_scroll` (`"needle"` visible at width 30).
+  - Match counter (`0/0`, `1/2`), toggle badges (`[Aa]`, `[W]`, `[.*]`, `[Alt+Enter: All]`), and Replace hints (`[Enter: Replace] [Ctrl+Enter: All]`).
+  - Zero-size and narrow areas `(0, 0)`, `(1, 1)`, `(20, 2)` render without panic.
+
+Drops: none
+
+Tests:
+  - `find_bar_display_width_scroll_preserves_badges_and_highlights_focused_cursor`:
+    1. Render `OverlayMode::Find` in a `70x2` `TestBackend` with 18 double-width CJK chars ending in `'終'` (36 display cols) and `query_cursor = None` -> row 0 contains `'終'`, `"0/0"`, `"[Aa]"`, `"[W]"`, `"[.*]"`, and `"[Alt+Enter: All]"`, and the trailing cursor cell after `'終'` has `cursor_bg`/`cursor_fg`.
+    2. Render `OverlayMode::Replace` in a `70x2` `TestBackend` with `query.pattern = "abcde"`, `query_cursor = Some(2)`, `replacement = "vwxyz"`, `replacement_cursor = Some(1)`, `focus = FindFocus::Query` -> row 0 highlights `'c'` with `cursor_bg`/`cursor_fg` while row 1 has NO cell with `cursor_bg`.
+    3. Switch `focus = FindFocus::Replacement` -> row 1 highlights `'w'` with `cursor_bg`/`cursor_fg` while row 0 has NO cell with `cursor_bg`.
+    4. Render CJK query and replacement at `(0, 0)`, `(1, 1)`, `(8, 2)`, and `(20, 2)` without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn find_bar_display_width_scroll_preserves_badges_and_highlights_focused_cursor' crates/scriptui-tui/src/find_bar.rs
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
