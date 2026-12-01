@@ -81,6 +81,7 @@ pub struct CommandEntry {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandPaletteState {
     pub query: String,
+    pub query_cursor: Option<usize>,
     pub selected_index: usize,
     pub commands: Vec<CommandEntry>,
 }
@@ -192,6 +193,7 @@ impl Default for CommandPaletteState {
     fn default() -> Self {
         Self {
             query: String::new(),
+            query_cursor: None,
             selected_index: 0,
             commands: Self::default_commands(),
         }
@@ -249,6 +251,7 @@ pub struct EditorState {
     pub spell_engine: Option<SpellEngine>,
     personal_dict_path: Option<PathBuf>,
     pub file_prompt_input: String,
+    pub file_prompt_cursor: Option<usize>,
     pub status_message: Option<String>,
     pub should_quit: bool,
     clipboard: String,
@@ -329,6 +332,7 @@ impl EditorState {
             spell_engine,
             personal_dict_path,
             file_prompt_input: String::new(),
+            file_prompt_cursor: None,
             status_message,
             should_quit: false,
             clipboard: String::new(),
@@ -804,6 +808,7 @@ impl EditorState {
             Action::Save => {
                 if self.buffers.active().document.path().is_none() {
                     self.file_prompt_input.clear();
+                    self.file_prompt_cursor = None;
                     self.overlay = OverlayMode::SaveAsPrompt;
                 } else {
                     let active = self.buffers.active_mut();
@@ -820,10 +825,12 @@ impl EditorState {
                     .path()
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
+                self.file_prompt_cursor = None;
                 self.overlay = OverlayMode::SaveAsPrompt;
             }
             Action::OpenFile => {
                 self.file_prompt_input.clear();
+                self.file_prompt_cursor = None;
                 self.overlay = OverlayMode::OpenFilePrompt;
             }
             Action::Undo => {
@@ -851,6 +858,7 @@ impl EditorState {
             }
             Action::OpenCommandPalette => {
                 self.palette.query.clear();
+                self.palette.query_cursor = None;
                 self.palette.selected_index = 0;
                 self.overlay = OverlayMode::CommandPalette;
             }

@@ -235,6 +235,28 @@ pub fn handle_confirm_modal_key(key: KeyEvent, state: &mut EditorState) -> bool 
     }
 }
 
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = sanitized.chars().collect();
+    let len = chars.len();
+    if len <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
+    let start = (cursor_pos + 1)
+        .saturating_sub(max_chars)
+        .min(len - max_chars);
+    chars[start..start + max_chars].iter().collect()
+}
+
 pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -269,8 +291,13 @@ pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
     }
 
     let sanitized_input = sanitize_control_chars(&state.file_prompt_input);
+    let visible_input = visible_input_slice(
+        &sanitized_input,
+        state.file_prompt_cursor,
+        usize::from(inner.width),
+    );
     let widget =
-        Paragraph::new(Line::from(Span::styled(sanitized_input, base_style))).style(base_style);
+        Paragraph::new(Line::from(Span::styled(visible_input, base_style))).style(base_style);
     frame.render_widget(widget, inner);
 }
 
@@ -282,25 +309,82 @@ pub fn handle_file_prompt_key(key: KeyEvent, state: &mut EditorState) -> Scriptu
         return Ok(false);
     }
 
+    let disallowed_mods = KeyModifiers::CONTROL
+        | KeyModifiers::ALT
+        | KeyModifiers::SUPER
+        | KeyModifiers::HYPER
+        | KeyModifiers::META;
+    let unmodified = !key.modifiers.intersects(disallowed_mods);
+
     match key.code {
         KeyCode::Esc => {
             state.overlay = OverlayMode::None;
+            state.file_prompt_cursor = None;
             Ok(true)
         }
-        KeyCode::Backspace => {
-            state.file_prompt_input.pop();
+        KeyCode::Left if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            let pos = state.file_prompt_cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = pos.saturating_sub(1);
+            state.file_prompt_cursor = if new_pos == len { None } else { Some(new_pos) };
             Ok(true)
         }
-        KeyCode::Char(c)
-            if !key.modifiers.intersects(
-                KeyModifiers::CONTROL
-                    | KeyModifiers::ALT
-                    | KeyModifiers::SUPER
-                    | KeyModifiers::HYPER
-                    | KeyModifiers::META,
-            ) =>
-        {
-            state.file_prompt_input.push(c);
+        KeyCode::Right if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            let pos = state.file_prompt_cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = (pos + 1).min(len);
+            state.file_prompt_cursor = if new_pos == len { None } else { Some(new_pos) };
+            Ok(true)
+        }
+        KeyCode::Home if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            state.file_prompt_cursor = if len == 0 { None } else { Some(0) };
+            Ok(true)
+        }
+        KeyCode::End if unmodified => {
+            state.file_prompt_cursor = None;
+            Ok(true)
+        }
+        KeyCode::Backspace if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            let pos = state.file_prompt_cursor.map_or(len, |idx| idx.min(len));
+            if pos > 0 {
+                let remove_pos = pos - 1;
+                let byte_idx = char_to_byte_idx(&state.file_prompt_input, remove_pos);
+                state.file_prompt_input.remove(byte_idx);
+                let new_len = len - 1;
+                state.file_prompt_cursor = if remove_pos == new_len {
+                    None
+                } else {
+                    Some(remove_pos)
+                };
+            }
+            Ok(true)
+        }
+        KeyCode::Delete if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            let pos = state.file_prompt_cursor.map_or(len, |idx| idx.min(len));
+            if pos < len {
+                let byte_idx = char_to_byte_idx(&state.file_prompt_input, pos);
+                state.file_prompt_input.remove(byte_idx);
+                let new_len = len - 1;
+                state.file_prompt_cursor = if pos >= new_len { None } else { Some(pos) };
+            } else {
+                state.file_prompt_cursor = None;
+            }
+            Ok(true)
+        }
+        KeyCode::Char(c) if unmodified => {
+            let len = state.file_prompt_input.chars().count();
+            let pos = state.file_prompt_cursor.map_or(len, |idx| idx.min(len));
+            if pos == len {
+                state.file_prompt_input.push(c);
+                state.file_prompt_cursor = None;
+            } else {
+                let byte_idx = char_to_byte_idx(&state.file_prompt_input, pos);
+                state.file_prompt_input.insert(byte_idx, c);
+                state.file_prompt_cursor = Some(pos + 1);
+            }
             Ok(true)
         }
         KeyCode::Enter => {
@@ -311,6 +395,7 @@ pub fn handle_file_prompt_key(key: KeyEvent, state: &mut EditorState) -> Scriptu
                         state.open_file(&PathBuf::from(&path))?;
                         state.status_message = Some(format!("Opened {path}"));
                         state.overlay = OverlayMode::None;
+                        state.file_prompt_cursor = None;
                     }
                     OverlayMode::SaveAsPrompt => {
                         let active = state.buffers.active_mut();
@@ -318,6 +403,7 @@ pub fn handle_file_prompt_key(key: KeyEvent, state: &mut EditorState) -> Scriptu
                         active.history.mark_saved();
                         state.status_message = Some(format!("Saved {path}"));
                         state.overlay = OverlayMode::None;
+                        state.file_prompt_cursor = None;
                     }
                     _ => {}
                 }
@@ -578,6 +664,90 @@ mod tests {
                     "expected 'b.md' in file prompt at {width}x{height}:\n{screen}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn file_prompt_supports_cursor_editing_and_horizontal_scroll() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        state.overlay = OverlayMode::SaveAsPrompt;
+        state.file_prompt_input.clear();
+        state.file_prompt_cursor = None;
+
+        for ch in ['a', 'b', 'c', 'd'] {
+            assert!(handle_file_prompt_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut state,
+            )
+            .expect("char input"));
+        }
+        for key in [
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            KeyEvent::new(KeyCode::Char('X'), KeyModifiers::SHIFT),
+        ] {
+            assert!(handle_file_prompt_key(key, &mut state).expect("mid-string insert"));
+        }
+        assert_eq!(state.file_prompt_input, "abXcd");
+
+        assert!(handle_file_prompt_key(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut state,
+        )
+        .expect("home"));
+        assert!(handle_file_prompt_key(
+            KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
+            &mut state,
+        )
+        .expect("delete"));
+        assert_eq!(state.file_prompt_input, "bXcd");
+
+        assert!(handle_file_prompt_key(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut state,
+        )
+        .expect("end"));
+        assert!(handle_file_prompt_key(
+            KeyEvent::new(KeyCode::Char('Z'), KeyModifiers::SHIFT),
+            &mut state,
+        )
+        .expect("append Z"));
+        assert_eq!(state.file_prompt_input, "bXcdZ");
+
+        state.file_prompt_input.clear();
+        state.file_prompt_cursor = None;
+        let long_path = format!("{}/tail.md", "/dir/sub".repeat(8));
+        assert!(long_path.chars().count() >= 70);
+        for ch in long_path.chars() {
+            assert!(handle_file_prompt_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut state,
+            )
+            .expect("type long path"));
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 5)).expect("narrow terminal");
+        terminal
+            .draw(|frame| {
+                render_file_prompt(frame, Rect::new(0, 0, 20, 5), &state);
+            })
+            .expect("render narrow file prompt");
+        let screen = buffer_to_string(&terminal, 20, 5);
+        assert!(
+            screen.contains("tail.md"),
+            "expected narrow file prompt to scroll and show 'tail.md':\n{screen}"
+        );
+
+        state.file_prompt_input = "/tmp/café/日本語/tail.md".to_string();
+        state.file_prompt_cursor = Some(6);
+        for (width, height) in [(0u16, 0u16), (1u16, 1u16), (20u16, 5u16)] {
+            let mut narrow =
+                Terminal::new(TestBackend::new(width.max(1), height.max(1))).expect("narrow");
+            narrow
+                .draw(|frame| {
+                    render_file_prompt(frame, Rect::new(0, 0, width, height), &state);
+                })
+                .expect("narrow UTF-8 render");
         }
     }
 }

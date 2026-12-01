@@ -194,6 +194,28 @@ fn is_ordered_subsequence(needle: &str, haystack: &str) -> bool {
     true
 }
 
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map_or(s.len(), |(byte_idx, _)| byte_idx)
+}
+
+fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let chars: Vec<char> = sanitized.chars().collect();
+    let len = chars.len();
+    if len <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
+    let start = (cursor_pos + 1)
+        .saturating_sub(max_chars)
+        .min(len - max_chars);
+    chars[start..start + max_chars].iter().collect()
+}
+
 pub fn render_command_palette(
     frame: &mut Frame,
     area: Rect,
@@ -251,10 +273,17 @@ pub fn render_command_palette(
         selected + 1 - list_height
     };
 
+    let sanitized_query = sanitize_control_chars(&state.palette.query);
+    let visible_query = visible_input_slice(
+        &sanitized_query,
+        state.palette.query_cursor,
+        usize::from(inner.width.saturating_sub(2)),
+    );
+
     let mut lines = Vec::with_capacity(usize::from(inner.height));
     lines.push(Line::from(vec![
         Span::styled("> ", prompt_style),
-        Span::styled(sanitize_control_chars(&state.palette.query), base_style),
+        Span::styled(visible_query, base_style),
     ]));
 
     for (idx, entry) in filtered
@@ -289,10 +318,18 @@ pub fn handle_palette_key(
         return Ok(false);
     }
 
+    let disallowed_mods = KeyModifiers::CONTROL
+        | KeyModifiers::ALT
+        | KeyModifiers::SUPER
+        | KeyModifiers::HYPER
+        | KeyModifiers::META;
+    let unmodified = !key.modifiers.intersects(disallowed_mods);
+
     match key.code {
         KeyCode::Esc => {
             state.overlay = OverlayMode::None;
             state.palette.query.clear();
+            state.palette.query_cursor = None;
             state.palette.selected_index = 0;
             Ok(true)
         }
@@ -316,21 +353,71 @@ pub fn handle_palette_key(
             }
             Ok(true)
         }
-        KeyCode::Backspace => {
-            state.palette.query.pop();
+        KeyCode::Left if unmodified => {
+            let len = state.palette.query.chars().count();
+            let pos = state.palette.query_cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = pos.saturating_sub(1);
+            state.palette.query_cursor = if new_pos == len { None } else { Some(new_pos) };
+            Ok(true)
+        }
+        KeyCode::Right if unmodified => {
+            let len = state.palette.query.chars().count();
+            let pos = state.palette.query_cursor.map_or(len, |idx| idx.min(len));
+            let new_pos = (pos + 1).min(len);
+            state.palette.query_cursor = if new_pos == len { None } else { Some(new_pos) };
+            Ok(true)
+        }
+        KeyCode::Home if unmodified => {
+            let len = state.palette.query.chars().count();
+            state.palette.query_cursor = if len == 0 { None } else { Some(0) };
+            Ok(true)
+        }
+        KeyCode::End if unmodified => {
+            state.palette.query_cursor = None;
+            Ok(true)
+        }
+        KeyCode::Backspace if unmodified => {
+            let len = state.palette.query.chars().count();
+            let pos = state.palette.query_cursor.map_or(len, |idx| idx.min(len));
+            if pos > 0 {
+                let remove_pos = pos - 1;
+                let byte_idx = char_to_byte_idx(&state.palette.query, remove_pos);
+                state.palette.query.remove(byte_idx);
+                let new_len = len - 1;
+                state.palette.query_cursor = if remove_pos == new_len {
+                    None
+                } else {
+                    Some(remove_pos)
+                };
+            }
             state.palette.selected_index = 0;
             Ok(true)
         }
-        KeyCode::Char(c)
-            if !key.modifiers.intersects(
-                KeyModifiers::CONTROL
-                    | KeyModifiers::ALT
-                    | KeyModifiers::SUPER
-                    | KeyModifiers::HYPER
-                    | KeyModifiers::META,
-            ) =>
-        {
-            state.palette.query.push(c);
+        KeyCode::Delete if unmodified => {
+            let len = state.palette.query.chars().count();
+            let pos = state.palette.query_cursor.map_or(len, |idx| idx.min(len));
+            if pos < len {
+                let byte_idx = char_to_byte_idx(&state.palette.query, pos);
+                state.palette.query.remove(byte_idx);
+                let new_len = len - 1;
+                state.palette.query_cursor = if pos >= new_len { None } else { Some(pos) };
+            } else {
+                state.palette.query_cursor = None;
+            }
+            state.palette.selected_index = 0;
+            Ok(true)
+        }
+        KeyCode::Char(c) if unmodified => {
+            let len = state.palette.query.chars().count();
+            let pos = state.palette.query_cursor.map_or(len, |idx| idx.min(len));
+            if pos == len {
+                state.palette.query.push(c);
+                state.palette.query_cursor = None;
+            } else {
+                let byte_idx = char_to_byte_idx(&state.palette.query, pos);
+                state.palette.query.insert(byte_idx, c);
+                state.palette.query_cursor = Some(pos + 1);
+            }
             state.palette.selected_index = 0;
             Ok(true)
         }
@@ -345,6 +432,7 @@ pub fn handle_palette_key(
 
             state.overlay = OverlayMode::None;
             state.palette.query.clear();
+            state.palette.query_cursor = None;
             state.palette.selected_index = 0;
 
             if let Some(kind) = selected_kind {
@@ -623,5 +711,118 @@ mod tests {
         );
         assert!(err.is_err());
         assert_eq!(clean_state.status_message.as_deref(), Some("Prior status"));
+    }
+
+    #[test]
+    fn palette_supports_cursor_editing_and_horizontal_scroll() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let entries = build_palette_entries(&[]);
+        state.overlay = OverlayMode::CommandPalette;
+        state.palette.query.clear();
+        state.palette.query_cursor = None;
+
+        for ch in ['t', 'h', 'e', 'm'] {
+            assert!(handle_palette_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut state,
+                &entries,
+                &[],
+                &[],
+            )
+            .expect("type query"));
+        }
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::Home, KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("home"));
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("insert x"));
+        assert_eq!(state.palette.query, "xthem");
+
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::Left, KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("left"));
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("delete"));
+        assert_eq!(state.palette.query, "them");
+
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::End, KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("end"));
+        assert!(handle_palette_key(
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+            &mut state,
+            &entries,
+            &[],
+            &[],
+        )
+        .expect("append e"));
+        assert_eq!(state.palette.query, "theme");
+
+        state.palette.query.clear();
+        state.palette.query_cursor = None;
+        let long_query = format!("{}omega", "alpha_beta_".repeat(6));
+        assert!(long_query.chars().count() >= 70);
+        for ch in long_query.chars() {
+            assert!(handle_palette_key(
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+                &mut state,
+                &entries,
+                &[],
+                &[],
+            )
+            .expect("type long query"));
+        }
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).expect("narrow terminal");
+        terminal
+            .draw(|frame| {
+                render_command_palette(frame, Rect::new(0, 0, 20, 6), &state, &entries);
+            })
+            .expect("render narrow palette");
+        let buf = terminal.backend().buffer();
+        let prompt_row: String = (0..20).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(
+            prompt_row.contains("omega"),
+            "expected palette prompt row to scroll and show 'omega': {prompt_row:?}"
+        );
+
+        state.palette.query = "café_日本語_omega".to_string();
+        state.palette.query_cursor = Some(5);
+        for (width, height) in [(0u16, 0u16), (20u16, 5u16)] {
+            let mut narrow =
+                Terminal::new(TestBackend::new(width.max(1), height.max(1))).expect("narrow");
+            narrow
+                .draw(|frame| {
+                    render_command_palette(frame, Rect::new(0, 0, width, height), &state, &entries);
+                })
+                .expect("narrow UTF-8 palette render");
+        }
     }
 }
