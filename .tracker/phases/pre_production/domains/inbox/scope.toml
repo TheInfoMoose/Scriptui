@@ -101,21 +101,21 @@ created_at = "2026-11-22T23:52:21Z"
 [[items.bugs]]
 id = "BUG-0014"
 title = "Preview unconditional SoftBreak->HardBreak breaks paragraph reflow on hard-wrapped Markdown"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-11-23T02:23:02Z"
 
 [[items.bugs]]
 id = "BUG-0015"
 title = "Multi-line Setext heading emits non-monotonic source_line on underline rule"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-11-23T02:23:08Z"
 
 [[items.bugs]]
 id = "BUG-0016"
 title = "SpellEngine ignore_word and PersonalDictionary::add do not normalize curly apostrophes"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-11-23T02:23:12Z"
 
@@ -1095,6 +1095,6 @@ created_at = "2026-12-01T12:16:45Z"
 [[items.tasks]]
 id = "TASK-0105"
 title = "Update preview_pane cache test fixture for plain-paragraph SoftBreak reflow"
-status = "pending"
+status = "closed"
 severity = "high"
 created_at = "2026-12-01T12:24:36Z"
