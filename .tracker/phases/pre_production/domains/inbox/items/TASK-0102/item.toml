@@ -4,18 +4,22 @@ schema_version = 2
 id = "TASK-0102"
 type = "task"
 title = "core"
-status = "pending"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-01T12:16:45Z"
-updated_at = "2026-12-01T12:25:49Z"
+updated_at = "2026-12-01T13:39:38Z"
 source_ref = "STEP 21B"
 
 [effort]
-logged_time_minutes = 3
+logged_time_minutes = 6
 iteration_count = 1
-last_timer_session = "TASK-0102@2026-12-01T12:22:15Z"
+last_timer_session = "TASK-0102@2026-12-01T13:35:56Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "2c27c18"
+summary = "STEP 21B: Preserve CommonMark Reflow for Plain-Paragraph `SoftBreak`s (`BUG-0014`) (phased check PASS)"
