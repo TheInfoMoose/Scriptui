@@ -761,12 +761,7 @@ mod tests {
         assert!(engine.check_document("1st 2nd 2026", &[]).is_empty());
 
         let diags = engine.check_document("1st 2nd 2026 utf8", &[]);
-        for diag in &diags {
-            assert_ne!(diag.word, "1st");
-            assert_ne!(diag.word, "2nd");
-            assert_ne!(diag.word, "2026");
-            assert_ne!(diag.word, "utf");
-            assert_eq!(diag.word, "utf8");
-        }
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].word, "utf8");
     }
 }

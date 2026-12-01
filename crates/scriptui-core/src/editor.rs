@@ -567,6 +567,18 @@ impl EditorState {
         let mut engine = SpellEngine::load_locale(locale, search_dirs)?;
         if let Some(ref prev) = self.spell_engine {
             engine.copy_user_words_from(prev);
+        } else if let Some(ref path) = self.personal_dict_path {
+            if path.is_file() {
+                match PersonalDictionary::load_from_file(path) {
+                    Ok(personal) => engine.set_personal(personal),
+                    Err(err) => {
+                        self.status_message = Some(format!(
+                            "Personal dictionary '{}' could not be loaded: {err}",
+                            path.display()
+                        ));
+                    }
+                }
+            }
         }
         self.spell_engine = Some(engine);
         self.config.spell_locale = locale.to_string();
@@ -2015,6 +2027,59 @@ mod tests {
         assert!(
             switched_diags.is_empty(),
             "expected personal and ignored words to survive locale switch, got {switched_diags:?}"
+        );
+    }
+
+    #[test]
+    fn editor_switch_spell_locale_after_disabled_startup_loads_and_preserves_personal_dict() {
+        let dict_dir = tempfile::tempdir().unwrap();
+        let dict_path = dict_dir.path().to_path_buf();
+        let personal_dic = dict_path.join("personal.dic");
+        std::fs::write(&personal_dic, "preexistingword\n").unwrap();
+
+        let config = AppConfig {
+            spell_enabled: false,
+            ..AppConfig::default()
+        };
+        let mut editor =
+            EditorState::new_with_dirs(config, &[], std::slice::from_ref(&dict_path)).unwrap();
+        editor
+            .switch_spell_locale("en_US", std::slice::from_ref(&dict_path))
+            .unwrap();
+
+        editor.insert_text("preexistingword newlyaddedword");
+        let (_, diags) = editor.active_analysis();
+        assert!(
+            !diags.iter().any(|d| d.word == "preexistingword"),
+            "expected preexistingword from personal.dic not to be flagged, got {diags:?}"
+        );
+        assert!(
+            diags.iter().any(|d| d.word == "newlyaddedword"),
+            "expected newlyaddedword to be flagged before adding, got {diags:?}"
+        );
+
+        let pos_new = editor
+            .buffers
+            .active()
+            .document
+            .position_to_char(Position { line: 0, col: 18 });
+        editor
+            .buffers
+            .active_mut()
+            .document
+            .set_selection(SelectionSet::point(pos_new));
+        assert!(editor.open_spell_quick_fix_at_cursor());
+        assert!(editor.add_spell_popup_word_to_personal_dict());
+
+        let saved = std::fs::read_to_string(&personal_dic).unwrap();
+        let words: Vec<&str> = saved.lines().collect();
+        assert!(
+            words.contains(&"preexistingword"),
+            "expected preexistingword to remain in personal.dic, got: {saved:?}"
+        );
+        assert!(
+            words.contains(&"newlyaddedword"),
+            "expected newlyaddedword to be added to personal.dic, got: {saved:?}"
         );
     }
 
