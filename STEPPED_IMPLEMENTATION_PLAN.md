@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 21):** Resolve selected pre-release backlog items: monotonic `source_line` on multi-line Setext heading underlines (`BUG-0015`), CommonMark paragraph reflow for plain-paragraph `SoftBreak`s while preserving blockquote/list line breaks (`BUG-0014`), curly-apostrophe normalization in `PersonalDictionary::add`/`contains` and `SpellEngine::ignore_word` (`BUG-0016`), and headless automated tests for `TerminalGuard` lifecycle and `TuiApp::run_event_loop` (`TASK-0064`).
+**Phase goal (Phase 22):** Resolve the remaining actionable pre-release backlog: active-tab scrolling with overflow indicators in the tab bar (`BUG-0033`), `Ctrl+Shift+L` (`Action::SelectAllOccurrences`) cursor-word and selection seeding (`BUG-0033`), cursor editing and horizontal input scrolling in file prompt, command palette, and find/replace overlays (`BUG-0033`), tightened TUI integration test assertions for narrow-viewport overlays, non-default `--locale` override, and regex metacharacters (`TASK-0057`, `TASK-0058`, `TASK-0059`), and Keep a Changelog link definitions in `CHANGELOG.md` (`TASK-0049`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,10 +28,12 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 21A** | `/goal` | core | `crates/scriptui-core/src/preview.rs` | — |
-| 2 | **STEP 21B** | `/goal` | core | `crates/scriptui-core/src/preview.rs` | STEP 21A |
-| 3 | **STEP 21C** | `/goal` | core | `crates/scriptui-core/src/spell.rs` | — |
-| 4 | **STEP 21D** | `/goal` | tui | `crates/scriptui-tui/src/terminal.rs`, `crates/scriptui-tui/src/app.rs` | — |
+| 1 | **STEP 22A** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
+| 2 | **STEP 22B** | `/goal` | core | `crates/scriptui-core/src/editor.rs` | — |
+| 3 | **STEP 22C** | `/goal` | core,tui | `crates/scriptui-core/src/editor.rs`, `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` | STEP 22B |
+| 4 | **STEP 22D** | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` | — |
+| 5 | **STEP 22E** | `/goal` | tui | `crates/scriptui-tui/tests/tui_integration.rs` | — |
+| 6 | **STEP 22F** | `/goal` | docs | `CHANGELOG.md` | — |
 
 ### Completed
 
@@ -116,6 +118,10 @@
 | **STEP 20A** | Done (`d706cb1`) | `/goal` | core | `crates/scriptui-core/src/editor.rs` |
 | **STEP 20B** | Done (`1494a39`) | `/goal` | tui | `crates/scriptui-tui/src/palette.rs` |
 | **STEP 20C** | Done (`a41312d`) | `/goal` | core | `crates/scriptui-core/src/markdown.rs` |
+| **STEP 21A** | Done (`dfc8b52`) | `/goal` | core | `crates/scriptui-core/src/preview.rs` |
+| **STEP 21B** | Done (`2c27c18`) | `/goal` | core | `crates/scriptui-core/src/preview.rs`, `crates/scriptui-tui/src/preview_pane.rs` |
+| **STEP 21C** | Done (`6076bd5`) | `/goal` | core | `crates/scriptui-core/src/spell.rs` |
+| **STEP 21D** | Done (`49a368e`) | `/goal` | tui | `crates/scriptui-tui/src/terminal.rs`, `crates/scriptui-tui/src/app.rs` |
 
 ### Future phases
 
@@ -2858,6 +2864,346 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn terminal_guard_lifecycle_handles_enter_rollback_suspend_and_drop\b' crates/scriptui-tui/src/terminal.rs && grep -qE 'fn run_event_loop_dispatches_events_handles_suspend_and_exits_on_terminate\b' crates/scriptui-tui/src/app.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+
+---
+
+## Phase 22 Step Blocks
+
+### STEP 22A: Active-Tab Scrolling and Overflow Indicators in Tab Bar (`BUG-0033`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22A: Scroll the tab bar to keep the active tab visible and render `‹`/`›` overflow indicators with accurate `TabHitbox` coordinates (`BUG-0033`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/chrome.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:25-86 (TabHitbox, render_tab_bar)
+  - crates/scriptui-tui/src/chrome.rs:320-417 (chrome tests)
+  - crates/scriptui-tui/src/app.rs:135-145 (render_tab_bar caller)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signature of `render_tab_bar` or `TabHitbox`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: When open buffer tabs exceed the tab bar width, the active tab always stays visible with `‹` and/or `›` overflow indicators and accurate `TabHitbox` bounds for every rendered tab.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/chrome.rs` (`render_tab_bar`):
+     - Keep signature `pub fn render_tab_bar(frame: &mut Frame, area: Rect, state: &EditorState) -> Vec<TabHitbox>`.
+     - When all formatted tab labels fit within `area.width`, render all tabs `0..buffers.len()` with no overflow indicators and return one `TabHitbox` per buffer (preserving existing behavior).
+     - When formatted tab labels exceed `area.width`:
+       - Compute a contiguous visible window `[start..end)` that always includes `active_idx = state.buffers.active_index()`.
+       - Reserve 1 cell on the left for `"‹"` whenever `start > 0` and 1 cell on the right for `"›"` whenever `end < buffers.len()` (at ultra-narrow widths such as `area.width <= 2`, prioritize rendering at least 1 cell of the active tab over consuming all cells with indicators).
+       - Overflow indicators `"‹"` and `"›"` do not emit `TabHitbox` entries.
+       - If the active tab's own label exceeds the available inner width, truncate it to fit so the active tab is still rendered and gets a valid `TabHitbox` inside `area`.
+       - Every returned `TabHitbox` has `rect.x >= area.x`, `rect.right() <= area.right()`, `rect.y == area.y`, `rect.height == 1`, non-zero width, non-overlapping spans, and exact coordinates matching the rendered tab.
+       - Never panic at any width (`0`, `1`, `2`, `3`, `20`, `80`) or with control characters / multi-byte UTF-8 filenames.
+
+Must still work:
+  - `chrome_renders_tabs_edge_handle_and_telemetry_status_bar` (all tabs fit -> `hitboxes.len() == state.buffers.len()`, no `‹`/`›`).
+  - `chrome_sanitizes_control_chars_in_tabs_and_status_bar` (control chars sanitized at widths 80 and 20).
+  - Mouse click tab switching via `TabHitbox` in `app.rs`/`mouse.rs`.
+
+Drops: none
+
+Tests:
+  - `tab_bar_scrolls_to_active_tab_with_overflow_indicators_and_valid_hitboxes`: with 6 named buffers (`alpha.md`, `beta.md`, `gamma.md`, `delta.md`, `epsilon.md`, `zeta.md`) rendered at width 24:
+    - active index 0 -> no `‹`, has `›`, `"alpha.md"` visible and present in `hitboxes`;
+    - active index 3 -> has both `‹` and `›`, `"delta.md"` visible and present in `hitboxes`, all hitboxes strictly within `area` and non-overlapping;
+    - active index 5 -> has `‹`, no `›`, `"zeta.md"` visible and present in `hitboxes`;
+    - width 3 with a long active filename -> renders without panic and returns an active-tab hitbox within `0..3`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn tab_bar_scrolls_to_active_tab_with_overflow_indicators_and_valid_hitboxes\b' crates/scriptui-tui/src/chrome.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 22B: Seed `Action::SelectAllOccurrences` (`Ctrl+Shift+L`) from Selection or Cursor Word (`BUG-0033`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22B: Seed `Action::SelectAllOccurrences` from the primary selection or word under/adjacent to the cursor when `find_replace.query.pattern` is empty (`BUG-0033`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/editor.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/editor.rs:845-855 (Action::SelectAllOccurrences dispatch)
+  - crates/scriptui-core/src/editor.rs:1313-1331 (editor_state_find_select_all_and_command_palette_fuzzy_filter)
+  - crates/scriptui-core/src/search.rs:1-80 (SearchQuery, select_all_occurrences)
+  - crates/scriptui-core/tests/editor_state_pipeline.rs:515-526 (SelectAllOccurrences integration test)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Pressing `Ctrl+Shift+L` (`Action::SelectAllOccurrences`) works without pre-opening Find by seeding the query from the active selection or the word at the primary caret when `find_replace.query.pattern` is empty.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/editor.rs` (`EditorState::dispatch`, `Action::SelectAllOccurrences`):
+     - When `self.find_replace.query.pattern` is non-empty, preserve existing behavior unchanged (run `select_all_occurrences` with `self.find_replace.query`).
+     - When `self.find_replace.query.pattern` is empty:
+       - If the active document's primary selection is non-empty, extract the selected text, set `self.find_replace.query.pattern` to it, set `use_regex = false` and `whole_word = false`.
+       - Otherwise (collapsed primary caret), extract the contiguous word (`ch.is_alphanumeric() || ch == '_'`) containing or immediately preceding the primary caret (e.g., caret at the end of `alpha|` still selects `alpha`). If non-empty, set `self.find_replace.query.pattern` to that word, `use_regex = false`, and `whole_word = true`.
+       - If a non-empty pattern was seeded, refresh `self.find_replace` matches (`update_find_matches`) and call `select_all_occurrences` on the active document.
+       - If no selection and no adjacent word exists (e.g., caret surrounded by whitespace/punctuation), leave selection and `find_replace.query.pattern` unchanged and return `Ok(())`.
+
+Must still work:
+  - `editor_state_find_select_all_and_command_palette_fuzzy_filter` and `crates/scriptui-core/tests/editor_state_pipeline.rs` (`SelectAllOccurrences` with a pre-populated `find_replace.query`).
+  - `Alt+Enter` in `find_bar.rs` dispatching `Action::SelectAllOccurrences` with an active Find query.
+
+Drops: none
+
+Tests:
+  - `select_all_occurrences_seeds_from_cursor_word_or_selection_when_query_empty`:
+    - Collapsed caret inside/at end of `"alpha"` in `"alpha beta alpha_2 alpha"` with empty query -> `dispatch(Action::SelectAllOccurrences)` sets `pattern == "alpha"`, `whole_word == true`, `use_regex == false`, and creates 2 selections (excluding `"alpha_2"`).
+    - Non-empty primary selection `"foo(1)"` in `"foo(1) bar foo(1)"` with empty query -> sets `pattern == "foo(1)"`, `use_regex == false`, `whole_word == false`, and creates 2 selections.
+    - Collapsed caret on whitespace in `"a   b"` (char offset 2) with empty query -> returns `Ok(())`, leaves selection count at 1 and `pattern` empty.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn select_all_occurrences_seeds_from_cursor_word_or_selection_when_query_empty\b' crates/scriptui-core/src/editor.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 22C: Cursor Editing and Horizontal Input Scroll for File Prompt and Command Palette (`BUG-0033`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22C: Add `Left`/`Right`/`Home`/`End`/`Delete` cursor editing and horizontal input scrolling to the File Prompt (`modals.rs`) and Command Palette (`palette.rs`) overlays (`BUG-0033`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/editor.rs
+  - crates/scriptui-tui/src/modals.rs
+  - crates/scriptui-tui/src/palette.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/editor.rs:82-86 (CommandPaletteState)
+  - crates/scriptui-core/src/editor.rs:239-261 (EditorState)
+  - crates/scriptui-core/src/editor.rs:853-857 (OpenCommandPalette)
+  - crates/scriptui-tui/src/modals.rs:238-329 (render_file_prompt, handle_file_prompt_key)
+  - crates/scriptui-tui/src/palette.rs:197-365 (render_command_palette, handle_palette_key)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `render_file_prompt`, `handle_file_prompt_key`, `render_command_palette`, or `handle_palette_key`.
+
+[PRE_GATE]
+grep -qE 'fn select_all_occurrences_seeds_from_cursor_word_or_selection_when_query_empty\b' crates/scriptui-core/src/editor.rs
+
+[MUTATION_SPEC]
+Goal: Users can move the cursor (`Left`, `Right`, `Home`, `End`), insert mid-string, forward-delete (`Delete`), and see long inputs horizontally scroll to keep the cursor visible in Open/Save-As file prompts and the Command Palette.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/editor.rs`:
+     - Add `pub query_cursor: Option<usize>` (default `None`, meaning pinned to the end of `query` in char units) to `CommandPaletteState`.
+     - Add `pub file_prompt_cursor: Option<usize>` (default `None`, meaning pinned to the end of `file_prompt_input` in char units) to `EditorState`.
+     - Reset `query_cursor = None` when `Action::OpenCommandPalette` clears `palette.query`, and reset `file_prompt_cursor = None` when `Action::OpenFile` or `Action::SaveAs` initializes `file_prompt_input`.
+  2. `crates/scriptui-tui/src/modals.rs`:
+     - `handle_file_prompt_key`:
+       - Handle unmodified `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, and `Char(c)` (ignoring Control/Alt/Super/Hyper/Meta combinations) against `state.file_prompt_input` and `state.file_prompt_cursor` in char indices, clamping safely if `file_prompt_input` was modified externally.
+       - Reset `state.file_prompt_cursor = None` on `Esc` and on successful `Enter`.
+     - `render_file_prompt`:
+       - Horizontally scroll the sanitized `file_prompt_input` to a slice of at most `inner.width` characters containing the current cursor position so the cursor and newly typed tail stay visible when input exceeds `inner.width`.
+       - Never panic at narrow widths (`0`, `1`, `20`) or with multi-byte UTF-8 paths.
+  3. `crates/scriptui-tui/src/palette.rs`:
+     - `handle_palette_key`:
+       - Handle unmodified `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, and `Char(c)` against `state.palette.query` and `state.palette.query_cursor` in char indices; reset `state.palette.selected_index = 0` on text edits (`Char`, `Backspace`, `Delete`); reset `state.palette.query_cursor = None` on `Esc` and `Enter`.
+     - `render_command_palette`:
+       - Horizontally scroll the sanitized `state.palette.query` on the `"> "` prompt row within `inner.width.saturating_sub(2)` characters so the cursor and tail remain visible when the query exceeds the modal width.
+       - Never panic at narrow widths (`20x5`, `0x0`) or with multi-byte UTF-8 queries.
+
+Must still work:
+  - `spell_popup_confirm_modal_and_save_as_prompt_roundtrip` and all existing `modals.rs` tests.
+  - All existing `palette.rs` tests (`Up`/`Down` list selection, fuzzy filtering, `Esc`, `Enter`).
+  - Callers/tests that set `file_prompt_input` or `palette.query` directly before sending `Backspace`/`Char` (`None` cursor stays pinned to end).
+
+Drops: none
+
+Tests:
+  - `file_prompt_supports_cursor_editing_and_horizontal_scroll` (in `modals.rs`): in `SaveAsPrompt`, type `"abcd"`, press `Left`, `Left`, `'X'` -> `"abXcd"`, `Home` + `Delete` -> `"bXcd"`, `End` + `'Z'` -> `"bXcdZ"`; then type a 70-char path ending in `"tail.md"` and render at `Rect::new(0, 0, 20, 5)` -> rendered buffer contains `"tail.md"`.
+  - `palette_supports_cursor_editing_and_horizontal_scroll` (in `palette.rs`): in `CommandPalette`, type `"them"`, press `Home`, `'x'` -> `"xthem"`, `Left` + `Delete` -> `"them"`, `End` + `'e'` -> `"theme"`; then type a 70-char query ending in `"omega"` and render at `Rect::new(0, 0, 20, 6)` -> rendered prompt row contains `"omega"`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn file_prompt_supports_cursor_editing_and_horizontal_scroll\b' crates/scriptui-tui/src/modals.rs && grep -qE 'fn palette_supports_cursor_editing_and_horizontal_scroll\b' crates/scriptui-tui/src/palette.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 22D: Cursor Editing and Horizontal Input Scroll for Find/Replace Bar (`BUG-0033`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22D: Add `Left`/`Right`/`Home`/`End`/`Delete` cursor editing and horizontal input scrolling to the Find/Replace bar (`find_bar.rs`) (`BUG-0033`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/find_bar.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/find_bar.rs:12-247 (FindFocus, FindBarState, render_find_bar, handle_find_bar_key)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `render_find_bar` or `handle_find_bar_key`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Users can move the cursor (`Left`, `Right`, `Home`, `End`), insert mid-string, forward-delete (`Delete`), and see long Find/Replace inputs horizontally scroll to keep the cursor visible.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/find_bar.rs`:
+     - Extend `FindBarState` (keeping `#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]`) with `pub query_cursor: Option<usize>` and `pub replacement_cursor: Option<usize>` (`None` = pinned to end in char units).
+     - `handle_find_bar_key`:
+       - Handle unmodified `Left`, `Right`, `Home`, `End`, `Delete`, `Backspace`, and `Char(c)` (ignoring Control/Alt/Super/Hyper/Meta combinations) for the active input (`Query` or `Replacement`), clamping safely if the underlying string was mutated externally.
+       - Refresh matches (`refresh_find_matches(state)?`) after every `Query` mutation (`Char`, `Backspace`, `Delete`).
+       - Keep `Up`, `Down`, `PageUp`, `PageDown` consumed (`Ok(true)`) so they do not leak to the editor behind the bar.
+       - Reset `bar_state.focus = FindFocus::Query`, `bar_state.query_cursor = None`, and `bar_state.replacement_cursor = None` on `Esc` and `Alt+Enter`.
+     - `render_find_bar`:
+       - Horizontally scroll the sanitized query text (row 0) and replacement text (row 1) when wider than the available input width (accounting for the `" Find: "` / `" Replace: "` prefix and right-hand status/flag spans, with a usable minimum input window on narrow terminals) so the cursor and newly typed tail stay visible.
+       - Never panic at narrow widths (`0`, `1`, `20x2`) or with multi-byte UTF-8 patterns/replacements.
+
+Must still work:
+  - All existing `find_bar.rs` tests and `tui_integration.rs` find/replace tests (`Alt+C`/`Alt+W`/`Alt+R`, `Tab`/`BackTab`, `Enter`/`Shift+Enter`/`Ctrl+Enter`/`Alt+Enter`, passthrough actions, control-char sanitization).
+
+Drops: none
+
+Tests:
+  - `find_bar_supports_cursor_editing_and_horizontal_scroll`: in `OverlayMode::Replace`, type `"fo"`, press `Left`, `'x'` -> `"fxo"`, `Home` + `Delete` -> `"xo"`, `End` + `'z'` -> `"xoz"` (verifying match updates); press `Tab` to `Replacement`, type `"ab"`, press `Left`, `'1'` -> `"a1b"`; set a 60-char query ending in `"needle"` and render at `Rect::new(0, 0, 30, 2)` -> row 0 contains `"needle"`, and render at `Rect::new(0, 0, 20, 2)` without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn find_bar_supports_cursor_editing_and_horizontal_scroll\b' crates/scriptui-tui/src/find_bar.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 22E: Tighten TUI Integration Test Assertions (`TASK-0057`, `TASK-0058`, `TASK-0059`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22E: Tighten narrow-viewport overlay assertions, non-default `--locale` CLI override coverage, and regex metacharacter find-bar verification in `tui_integration.rs` (`TASK-0057`, `TASK-0058`, `TASK-0059`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/tests/tui_integration.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/tests/tui_integration.rs:615-670 (tui_find_replace_bar_inline_shortcuts_and_f3_navigation)
+  - crates/scriptui-tui/tests/tui_integration.rs:1035-1095 (tui_narrow_viewport_and_long_lines_render_without_panic)
+  - crates/scriptui-tui/tests/tui_integration.rs:1201-1235 (cli_startup_opens_multiple_files_and_overrides_config)
+  - crates/scriptui-tui/src/palette.rs:230-260 (Command Palette title and prompt)
+  - crates/scriptui-tui/src/modals.rs:31-40 (Spellcheck modal title and actions)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not weaken or delete any existing assertions in `tui_integration.rs`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Close three test-assertion gaps in `crates/scriptui-tui/tests/tui_integration.rs` so narrow-viewport overlays, non-default `--locale`, and regex find mode are genuinely verified.
+
+Contract & Behavior:
+  1. `TASK-0057` (`tui_narrow_viewport_and_long_lines_render_without_panic`):
+     - For Overlay 2 (`CommandPalette`): assert overlay-specific rendered content (`"Command Palette"` title and `"> "` prompt in `buffer_text(buf)`) rather than only `rect_has_non_empty_cell(buf, frame_state.total_area)`.
+     - For Overlay 3 (`SpellQuickFix`): assert overlay-specific rendered content (`"Spellcheck: wrld"` in `buffer_text(buf)`) rather than only `rendered.contains("wrld")` (which is already present in the editor text).
+  2. `TASK-0058` (`cli_startup_opens_multiple_files_and_overrides_config`):
+     - Pass a non-default CLI locale override (`locale: Some("de_DE".to_string())`) instead of `"en_US"` and assert `app.state.config.spell_locale == "de_DE"` (confirming `TuiApp::from_cli` applies `cli.locale` rather than leaving `AppConfig::default().spell_locale`).
+  3. `TASK-0059` (`tui_find_replace_bar_inline_shortcuts_and_f3_navigation`):
+     - While regex mode (`Alt+R`) is active, test a pattern containing regex metacharacters (e.g., `"foo\\w+"` matching `"foobar"` -> 1 match in regex mode vs 0 matches when `Alt+R` turns regex off, or `"f.."` matching `"foo"`/`"foobar"`/`"foo"` -> 3 matches in regex mode vs 0 in literal mode) before restoring the `"foo"` query for the subsequent replace and F3 checks.
+
+Must still work:
+  - All 14 integration tests in `crates/scriptui-tui/tests/tui_integration.rs` pass.
+
+Drops: none
+
+Tests:
+  - `tui_narrow_viewport_and_long_lines_render_without_panic`: proves `"Command Palette"` and `"Spellcheck: wrld"` render at both `40x12` and `20x8`.
+  - `cli_startup_opens_multiple_files_and_overrides_config`: proves `cli.locale = Some("de_DE")` overrides `AppConfig::default().spell_locale`.
+  - `tui_find_replace_bar_inline_shortcuts_and_f3_navigation`: proves regex metacharacter matching executes through the find bar when `Alt+R` is toggled on and reverts to literal matching when toggled off.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'Command Palette' crates/scriptui-tui/tests/tui_integration.rs && grep -qE 'Spellcheck: wrld' crates/scriptui-tui/tests/tui_integration.rs && grep -qE '"de_DE"' crates/scriptui-tui/tests/tui_integration.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 22F: Add Keep a Changelog Reference Link Definitions (`TASK-0049`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 22F: Add Keep a Changelog `[Unreleased]` and `[0.1.0]` reference link definitions to `CHANGELOG.md` (`TASK-0049`).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - CHANGELOG.md:1-21
+  - Cargo.toml:1-15 (repository URL)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Render `[Unreleased]` and `[0.1.0]` headings in `CHANGELOG.md` as valid Keep a Changelog Markdown links pointing to the GitHub repository compare and release tag URLs.
+
+Contract & Behavior:
+  1. `CHANGELOG.md`:
+     - Preserve all existing headings and bullet items unchanged.
+     - Append the two Keep a Changelog reference link definitions at the bottom of the file:
+       - `[Unreleased]: https://github.com/TheInfoMoose/Scriptui/compare/v0.1.0...HEAD`
+       - `[0.1.0]: https://github.com/TheInfoMoose/Scriptui/releases/tag/v0.1.0`
+
+Must still work:
+  - Existing `## [Unreleased]` and `## [0.1.0] - 2026-11-22` headings and all release notes remain intact.
+
+Drops: none
+
+Tests:
+  - Verified by `[POST_GATE]` exact line checks for both `[Unreleased]:` and `[0.1.0]:` link definitions alongside the full workspace test suite.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE '^\[Unreleased\]: https://github\.com/TheInfoMoose/Scriptui/compare/v0\.1\.0\.\.\.HEAD$' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
