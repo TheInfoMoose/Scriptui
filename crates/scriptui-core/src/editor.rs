@@ -8,6 +8,7 @@ use crate::error::{ScriptuiError, ScriptuiResult};
 use crate::history::EditTransaction;
 use crate::indent::{compute_enter_indent, dedent_lines, indent_lines, EnterOutcome, IndentStyle};
 use crate::keymap::{Action, Keymap};
+use crate::layout::{compute_wrapped_layout, WrappedLayout};
 use crate::markdown::{parse_gfm, GfmDocument};
 use crate::preview::{build_preview, PreviewDocument};
 use crate::search::{
@@ -224,6 +225,17 @@ struct AnalysisCache {
     spell_diagnostics: Vec<SpellDiagnostic>,
 }
 
+#[derive(Debug, Clone)]
+struct WrappedLayoutCache {
+    doc_id: u64,
+    buffer_index: usize,
+    doc_revision: u64,
+    viewport_width: usize,
+    soft_wrap: bool,
+    tab_width: usize,
+    layout: WrappedLayout,
+}
+
 pub struct EditorState {
     pub config: AppConfig,
     pub theme: Theme,
@@ -243,6 +255,8 @@ pub struct EditorState {
     spell_revision: u64,
     analysis_cache: Option<AnalysisCache>,
     analysis_recomputes: u64,
+    layout_cache: Option<WrappedLayoutCache>,
+    layout_recomputes: u64,
 }
 
 impl EditorState {
@@ -321,6 +335,8 @@ impl EditorState {
             spell_revision: 0,
             analysis_cache: None,
             analysis_recomputes: 0,
+            layout_cache: None,
+            layout_recomputes: 0,
         })
     }
 
@@ -371,6 +387,65 @@ impl EditorState {
         (&cache.gfm, &cache.spell_diagnostics)
     }
 
+    pub fn cached_active_analysis(&self) -> Option<(&GfmDocument, &[SpellDiagnostic])> {
+        self.analysis_cache
+            .as_ref()
+            .map(|cache| (&cache.gfm, cache.spell_diagnostics.as_slice()))
+    }
+
+    pub fn active_wrapped_layout(
+        &mut self,
+        viewport_width: usize,
+        soft_wrap: bool,
+        tab_width: usize,
+    ) -> &WrappedLayout {
+        let doc_id = self.buffers.active().document.doc_id();
+        let buffer_index = self.buffers.active_index();
+        let doc_revision = self.buffers.active().document.revision();
+
+        let is_fresh = self.layout_cache.as_ref().is_some_and(|cache| {
+            cache.doc_id == doc_id
+                && cache.buffer_index == buffer_index
+                && cache.doc_revision == doc_revision
+                && cache.viewport_width == viewport_width
+                && cache.soft_wrap == soft_wrap
+                && cache.tab_width == tab_width
+        });
+
+        if !is_fresh {
+            self.layout_cache = None;
+        }
+
+        let cache = self.layout_cache.get_or_insert_with(|| {
+            let layout = compute_wrapped_layout(
+                &self.buffers.active().document,
+                viewport_width,
+                soft_wrap,
+                tab_width,
+            );
+            self.layout_recomputes += 1;
+            WrappedLayoutCache {
+                doc_id,
+                buffer_index,
+                doc_revision,
+                viewport_width,
+                soft_wrap,
+                tab_width,
+                layout,
+            }
+        });
+
+        &cache.layout
+    }
+
+    pub fn cached_wrapped_layout(&self) -> Option<&WrappedLayout> {
+        self.layout_cache.as_ref().map(|cache| &cache.layout)
+    }
+
+    pub fn layout_recompute_count(&self) -> u64 {
+        self.layout_recomputes
+    }
+
     pub fn invalidate_analysis_cache(&mut self) {
         self.analysis_cache = None;
     }
@@ -380,6 +455,7 @@ impl EditorState {
         self.find_replace.matches.clear();
         self.find_replace.active_match = None;
         self.analysis_cache = None;
+        self.layout_cache = None;
         Ok(id)
     }
 
@@ -1940,5 +2016,31 @@ mod tests {
             switched_diags.is_empty(),
             "expected personal and ignored words to survive locale switch, got {switched_diags:?}"
         );
+    }
+
+    #[test]
+    fn active_wrapped_layout_caches_and_invalidates_on_edit_width_wrap_and_tab_change() {
+        let mut editor = EditorState::new(AppConfig::default()).unwrap();
+        editor.insert_text("first line of sample text\nsecond line with more content");
+
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        let _ = editor.active_wrapped_layout(40, true, 4);
+        assert_eq!(editor.layout_recompute_count(), 1);
+
+        let _ = editor.active_wrapped_layout(20, true, 4);
+        assert_eq!(editor.layout_recompute_count(), 2);
+
+        let _ = editor.active_wrapped_layout(20, false, 4);
+        assert_eq!(editor.layout_recompute_count(), 3);
+
+        let _ = editor.active_wrapped_layout(20, false, 2);
+        assert_eq!(editor.layout_recompute_count(), 4);
+
+        editor.insert_text("x");
+        let _ = editor.active_wrapped_layout(20, false, 2);
+        assert_eq!(editor.layout_recompute_count(), 5);
+
+        let _ = editor.active_wrapped_layout(20, false, 2);
+        assert_eq!(editor.layout_recompute_count(), 5);
     }
 }

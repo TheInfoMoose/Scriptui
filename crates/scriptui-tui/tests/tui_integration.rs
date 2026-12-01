@@ -428,6 +428,11 @@ fn large_file_cached_analysis_and_viewport_render_responsiveness() {
         1,
         "initial render should compute analysis exactly once"
     );
+    assert_eq!(
+        app.state.layout_recompute_count(),
+        1,
+        "initial render should compute wrapped layout exactly once"
+    );
 
     let editor_rect = app
         .last_frame
@@ -457,6 +462,11 @@ fn large_file_cached_analysis_and_viewport_render_responsiveness() {
         app.state.analysis_recompute_count(),
         1,
         "scrolling should trigger zero redundant GFM/spell recomputes"
+    );
+    assert_eq!(
+        app.state.layout_recompute_count(),
+        1,
+        "scrolling should trigger zero redundant wrapped layout recomputes"
     );
     assert!(
         app.state.buffers.active().scroll_line > 0,

@@ -4,8 +4,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::Frame;
 use scriptui_core::{
-    char_display_width, compute_wrapped_layout, highlight_editor_line, DocumentBuffer, EditorState,
-    IndentStyle, LineOverlay, WrappedLayout,
+    char_display_width, highlight_editor_line, DocumentBuffer, EditorState, IndentStyle,
+    LineOverlay, WrappedLayout,
 };
 
 use crate::layout_tree::{rgb_to_color, segment_to_style};
@@ -120,24 +120,25 @@ pub fn render_editor_viewport(
         IndentStyle::Tabs => 4,
     };
 
-    let layout = {
-        let active = state.buffers.active();
-        compute_wrapped_layout(
-            &active.document,
-            text_area.width.max(1) as usize,
-            soft_wrap,
-            tab_width,
-        )
-    };
+    let viewport_width = text_area.width.max(1) as usize;
+    let _ = state.active_wrapped_layout(viewport_width, soft_wrap, tab_width);
 
-    let primary_pos = {
+    let (primary_pos, cursor_visual, total_visual_lines) = {
         let active = state.buffers.active();
-        active
+        let pos = active
             .document
-            .char_to_position(active.document.selection().primary().head)
+            .char_to_position(active.document.selection().primary().head);
+        let (cv, total) = state
+            .cached_wrapped_layout()
+            .map(|layout| {
+                (
+                    layout.logical_to_visual_cells(&active.document, pos, tab_width),
+                    layout.len_visual_lines(),
+                )
+            })
+            .unwrap_or(((0, 0), 0));
+        (pos, cv, total)
     };
-    let cursor_visual =
-        layout.logical_to_visual_cells(&state.buffers.active().document, primary_pos, tab_width);
 
     {
         let active = state.buffers.active_mut();
@@ -147,13 +148,11 @@ pub fn render_editor_viewport(
                 &mut active.scroll_col,
                 cursor_visual,
                 (text_area.height as usize, text_area.width as usize),
-                layout.len_visual_lines(),
+                total_visual_lines,
                 soft_wrap,
             );
         } else {
-            active.scroll_line = active
-                .scroll_line
-                .min(layout.len_visual_lines().saturating_sub(1));
+            active.scroll_line = active.scroll_line.min(total_visual_lines.saturating_sub(1));
             if soft_wrap {
                 active.scroll_col = 0;
             }
@@ -161,12 +160,38 @@ pub fn render_editor_viewport(
     }
 
     if area.width == 0 || area.height == 0 {
+        let layout = state
+            .cached_wrapped_layout()
+            .cloned()
+            .unwrap_or(WrappedLayout {
+                visual_lines: Vec::new(),
+                viewport_width,
+                soft_wrap,
+            });
         return (metrics, layout);
     }
 
-    let (gfm_doc, spell_diagnostics) = {
-        let (g, s) = state.active_analysis();
-        (g.clone(), s.to_vec())
+    let _ = state.active_analysis();
+    let Some((gfm_doc, spell_diagnostics)) = state.cached_active_analysis() else {
+        let layout = state
+            .cached_wrapped_layout()
+            .cloned()
+            .unwrap_or(WrappedLayout {
+                visual_lines: Vec::new(),
+                viewport_width,
+                soft_wrap,
+            });
+        return (metrics, layout);
+    };
+    let Some(layout) = state.cached_wrapped_layout() else {
+        return (
+            metrics,
+            WrappedLayout {
+                visual_lines: Vec::new(),
+                viewport_width,
+                soft_wrap,
+            },
+        );
     };
 
     let active = state.buffers.active();
@@ -260,19 +285,14 @@ pub fn render_editor_viewport(
                 overlay.search_match_cols.push(range);
             }
         }
-        for diag in &spell_diagnostics {
+        for diag in spell_diagnostics {
             if diag.line == vl.logical_line && diag.col_start < diag.col_end {
                 overlay.spell_error_cols.push(diag.col_start..diag.col_end);
             }
         }
 
-        let segments = highlight_editor_line(
-            vl.logical_line,
-            &line_text,
-            &gfm_doc,
-            &state.theme,
-            &overlay,
-        );
+        let segments =
+            highlight_editor_line(vl.logical_line, &line_text, gfm_doc, &state.theme, &overlay);
 
         let mut styled_chars: Vec<(char, Style)> = Vec::with_capacity(line_char_len);
         for seg in &segments {
@@ -420,7 +440,7 @@ pub fn render_editor_viewport(
         }
     }
 
-    (metrics, layout)
+    (metrics, layout.clone())
 }
 
 #[cfg(test)]

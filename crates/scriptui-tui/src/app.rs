@@ -9,8 +9,8 @@ use crossterm::event::{
 use ratatui::layout::Rect;
 use ratatui::Frame;
 use scriptui_core::{
-    compute_wrapped_layout, Action, AppConfig, EditorState, IndentStyle, OverlayMode,
-    ScriptuiError, ScriptuiResult, WrappedLayout,
+    Action, AppConfig, EditorState, IndentStyle, OverlayMode, ScriptuiError, ScriptuiResult,
+    WrappedLayout,
 };
 
 use crate::chrome::{
@@ -171,16 +171,15 @@ impl TuiApp {
                 IndentStyle::Spaces(w) => w.max(1) as usize,
                 IndentStyle::Tabs => 4,
             };
-            let active = self.state.buffers.active();
-            let layout = compute_wrapped_layout(
-                &active.document,
-                fallback_width,
-                self.state.config.soft_wrap,
-                tab_width,
-            );
+            let soft_wrap = self.state.config.soft_wrap;
+            let layout = self
+                .state
+                .active_wrapped_layout(fallback_width, soft_wrap, tab_width)
+                .clone();
+            let scroll_line = self.state.buffers.active().scroll_line;
             let top_line = layout
                 .visual_lines
-                .get(active.scroll_line)
+                .get(scroll_line)
                 .or_else(|| layout.visual_lines.last())
                 .map_or(0, |vl| vl.logical_line);
             wrapped_layout = Some(layout);
