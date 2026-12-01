@@ -19,3 +19,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Five built-in retro-futuristic palettes (`crt_amber`, `phosphor_green`, `ice_cyan`, `vector_magenta`, `high_contrast_mono`) and custom TOML theme support, switchable via CLI, config, or the Command Palette.
 - Mouse support for caret placement, drag selection, independent editor/preview scrolling, tab switching, right-click spellcheck quick-fix, and split-pane resizing.
 - CLI options (`--theme`, `--locale`, `[FILE...]`, `dict import`) and optional TOML configuration at `~/.config/scriptui/config.toml` (respecting `$XDG_CONFIG_HOME`).
+
+[Unreleased]: https://github.com/TheInfoMoose/Scriptui/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/TheInfoMoose/Scriptui/releases/tag/v0.1.0
