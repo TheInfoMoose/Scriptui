@@ -636,13 +636,25 @@ fn tui_find_replace_bar_inline_shortcuts_and_f3_navigation() {
     assert!(app.state.find_replace.query.whole_word);
     assert_eq!(app.state.find_replace.matches.len(), 2);
 
-    // Alt+R toggles regex mode.
+    // Alt+R toggles regex mode; verify metacharacter pattern matches in regex mode
+    // and reverts to literal matching (0 matches) when Alt+R turns regex off.
     press_key(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
     assert!(app.state.find_replace.query.use_regex);
     assert_eq!(app.state.find_replace.matches.len(), 2);
 
-    // Toggle flags back off to restore all 4 matches.
+    type_text(&mut app, "\\w+");
+    assert_eq!(app.state.find_replace.query.pattern, "foo\\w+");
+    assert_eq!(app.state.find_replace.matches.len(), 1);
+
     press_key(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
+    assert!(!app.state.find_replace.query.use_regex);
+    assert_eq!(app.state.find_replace.matches.len(), 0);
+
+    // Restore "foo" query and toggle remaining flags back off to restore all 4 matches.
+    for _ in 0..3 {
+        press_key(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+    }
+    assert_eq!(app.state.find_replace.query.pattern, "foo");
     press_key(&mut app, KeyCode::Char('w'), KeyModifiers::ALT);
     press_key(&mut app, KeyCode::Char('c'), KeyModifiers::ALT);
     assert!(!app.state.find_replace.query.use_regex);
@@ -1014,82 +1026,97 @@ fn tui_narrow_viewport_and_long_lines_render_without_panic() {
     assert_eq!(long_line.chars().count(), 200);
     app.state.buffers.active_mut().document = DocumentBuffer::from_str_content(&long_line);
 
-    let backend = TestBackend::new(40, 12);
-    let mut terminal = Terminal::new(backend).expect("create narrow test terminal");
+    for (width, height) in [(40, 12), (20, 8)] {
+        let backend = TestBackend::new(width, height);
+        let mut terminal = Terminal::new(backend).expect("create narrow test terminal");
 
-    for soft_wrap in [true, false] {
-        app.state.config.soft_wrap = soft_wrap;
-        app.state.overlay = OverlayMode::None;
+        for soft_wrap in [true, false] {
+            app.state.config.soft_wrap = soft_wrap;
+            app.state.overlay = OverlayMode::None;
 
-        // Base render without overlay.
-        terminal
-            .draw(|frame| app.render_frame(frame))
-            .expect("render narrow base frame");
-        {
-            let frame_state = app.last_frame.as_ref().expect("frame state");
-            let text_area = frame_state.viewport.expect("viewport").text_area;
-            assert!(
-                rect_has_non_empty_cell(terminal.backend().buffer(), text_area),
-                "expected non-empty viewport cells (soft_wrap={soft_wrap})"
-            );
+            // Base render without overlay.
+            terminal
+                .draw(|frame| app.render_frame(frame))
+                .expect("render narrow base frame");
+            {
+                let frame_state = app.last_frame.as_ref().expect("frame state");
+                let text_area = frame_state.viewport.expect("viewport").text_area;
+                assert!(
+                    rect_has_non_empty_cell(terminal.backend().buffer(), text_area),
+                    "expected non-empty viewport cells (soft_wrap={soft_wrap})"
+                );
+            }
+
+            // Overlay 1: Find bar.
+            press_key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+            assert_eq!(app.state.overlay, OverlayMode::Find);
+            app.state.find_replace.query.pattern.clear();
+            type_text(&mut app, "wrld");
+            terminal
+                .draw(|frame| app.render_frame(frame))
+                .expect("render narrow find overlay");
+            {
+                let frame_state = app.last_frame.as_ref().expect("frame state");
+                let text_area = frame_state.viewport.expect("viewport").text_area;
+                let find_rect = frame_state.regions.find_bar.expect("find bar region");
+                let buf = terminal.backend().buffer();
+                assert!(rect_has_non_empty_cell(buf, text_area));
+                assert!(rect_has_non_empty_cell(buf, find_rect));
+            }
+            press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+            // Overlay 2: CommandPalette.
+            press_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
+            assert_eq!(app.state.overlay, OverlayMode::CommandPalette);
+            terminal
+                .draw(|frame| app.render_frame(frame))
+                .expect("render narrow command palette overlay");
+            {
+                let frame_state = app.last_frame.as_ref().expect("frame state");
+                let text_area = frame_state.viewport.expect("viewport").text_area;
+                let buf = terminal.backend().buffer();
+                assert!(rect_has_non_empty_cell(buf, text_area));
+                assert!(rect_has_non_empty_cell(buf, frame_state.total_area));
+                let rendered = buffer_text(buf);
+                assert!(
+                    rendered.contains("Command Palette"),
+                    "expected command palette title at {width}x{height} (soft_wrap={soft_wrap}) in:\n{rendered}"
+                );
+                assert!(
+                    rendered.contains("> "),
+                    "expected command palette prompt at {width}x{height} (soft_wrap={soft_wrap}) in:\n{rendered}"
+                );
+            }
+            press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+            // Overlay 3: SpellQuickFix on "wrld" (char offset 98..102).
+            app.state
+                .buffers
+                .active_mut()
+                .document
+                .set_selection(SelectionSet::point(99));
+            press_key(&mut app, KeyCode::Char('.'), KeyModifiers::CONTROL);
+            assert_eq!(app.state.overlay, OverlayMode::SpellQuickFix);
+            terminal
+                .draw(|frame| app.render_frame(frame))
+                .expect("render narrow spell quick-fix overlay");
+            {
+                let frame_state = app.last_frame.as_ref().expect("frame state");
+                let text_area = frame_state.viewport.expect("viewport").text_area;
+                let buf = terminal.backend().buffer();
+                assert!(rect_has_non_empty_cell(buf, text_area));
+                let rendered = buffer_text(buf);
+                assert!(
+                    rendered.contains("wrld"),
+                    "expected spell quick-fix overlay to render 'wrld' in:\n{rendered}"
+                );
+                assert!(
+                    rendered.contains("Spellcheck: wrld"),
+                    "expected spell quick-fix overlay to render 'Spellcheck: wrld' at {width}x{height} (soft_wrap={soft_wrap}) in:\n{rendered}"
+                );
+            }
+            press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         }
-
-        // Overlay 1: Find bar.
-        press_key(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
-        assert_eq!(app.state.overlay, OverlayMode::Find);
-        app.state.find_replace.query.pattern.clear();
-        type_text(&mut app, "wrld");
-        terminal
-            .draw(|frame| app.render_frame(frame))
-            .expect("render narrow find overlay");
-        {
-            let frame_state = app.last_frame.as_ref().expect("frame state");
-            let text_area = frame_state.viewport.expect("viewport").text_area;
-            let find_rect = frame_state.regions.find_bar.expect("find bar region");
-            let buf = terminal.backend().buffer();
-            assert!(rect_has_non_empty_cell(buf, text_area));
-            assert!(rect_has_non_empty_cell(buf, find_rect));
-        }
-        press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-
-        // Overlay 2: CommandPalette.
-        press_key(&mut app, KeyCode::Char('p'), KeyModifiers::CONTROL);
-        assert_eq!(app.state.overlay, OverlayMode::CommandPalette);
-        terminal
-            .draw(|frame| app.render_frame(frame))
-            .expect("render narrow command palette overlay");
-        {
-            let frame_state = app.last_frame.as_ref().expect("frame state");
-            let text_area = frame_state.viewport.expect("viewport").text_area;
-            let buf = terminal.backend().buffer();
-            assert!(rect_has_non_empty_cell(buf, text_area));
-            assert!(rect_has_non_empty_cell(buf, frame_state.total_area));
-        }
-        press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
-
-        // Overlay 3: SpellQuickFix on "wrld" (char offset 98..102).
-        app.state
-            .buffers
-            .active_mut()
-            .document
-            .set_selection(SelectionSet::point(99));
-        press_key(&mut app, KeyCode::Char('.'), KeyModifiers::CONTROL);
-        assert_eq!(app.state.overlay, OverlayMode::SpellQuickFix);
-        terminal
-            .draw(|frame| app.render_frame(frame))
-            .expect("render narrow spell quick-fix overlay");
-        {
-            let frame_state = app.last_frame.as_ref().expect("frame state");
-            let text_area = frame_state.viewport.expect("viewport").text_area;
-            let buf = terminal.backend().buffer();
-            assert!(rect_has_non_empty_cell(buf, text_area));
-            let rendered = buffer_text(buf);
-            assert!(
-                rendered.contains("wrld"),
-                "expected spell quick-fix overlay to render 'wrld' in:\n{rendered}"
-            );
-        }
-        press_key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
     }
 }
 
@@ -1209,12 +1236,12 @@ fn cli_startup_opens_multiple_files_and_overrides_config() {
     let cli = Cli {
         command: None,
         theme: Some("ice_cyan".to_string()),
-        locale: Some("en_US".to_string()),
+        locale: Some("de_DE".to_string()),
         files: vec![first_path.clone(), second_path.clone()],
     };
     let app = TuiApp::from_cli(&cli).expect("initialize TuiApp from CLI with two files");
     assert_eq!(app.state.theme.name, "ice_cyan");
-    assert_eq!(app.state.config.spell_locale, "en_US");
+    assert_eq!(app.state.config.spell_locale, "de_DE");
     assert_eq!(app.state.buffers.len(), 2);
     assert_eq!(app.state.buffers.buffers()[0].display_name(), "first.md");
     assert_eq!(
