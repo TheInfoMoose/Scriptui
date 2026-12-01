@@ -28,6 +28,90 @@ pub struct TabHitbox {
     pub buffer_index: usize,
 }
 
+fn indicator_flags(avail_width: usize, has_left: bool, has_right: bool) -> (bool, bool) {
+    if avail_width <= 1 {
+        (false, false)
+    } else if avail_width == 2 {
+        if has_left {
+            (true, false)
+        } else if has_right {
+            (false, true)
+        } else {
+            (false, false)
+        }
+    } else {
+        (has_left, has_right)
+    }
+}
+
+fn truncate_to_width(text: &str, max_width: usize) -> (String, usize) {
+    let mut out = String::new();
+    let mut width = 0usize;
+    let mut buf = [0u8; 4];
+    for ch in text.chars() {
+        let ch_str: &str = ch.encode_utf8(&mut buf);
+        let ch_width = Span::raw(ch_str).width();
+        if width.saturating_add(ch_width) > max_width {
+            break;
+        }
+        out.push(ch);
+        width = width.saturating_add(ch_width);
+    }
+    (out, width)
+}
+
+fn compute_visible_tab_window(
+    widths: &[usize],
+    active_idx: usize,
+    avail_width: usize,
+) -> (usize, usize, bool, bool) {
+    let total_width: usize = widths.iter().copied().sum();
+    if total_width <= avail_width {
+        return (0, widths.len(), false, false);
+    }
+
+    let mut start = active_idx;
+    let mut end = active_idx + 1;
+    let mut used = widths[active_idx];
+    let mut expand_right_next = true;
+
+    loop {
+        let mut progressed = false;
+        for _ in 0..2 {
+            if expand_right_next && end < widths.len() {
+                let candidate_end = end + 1;
+                let candidate_used = used.saturating_add(widths[end]);
+                let (sl, sr) =
+                    indicator_flags(avail_width, start > 0, candidate_end < widths.len());
+                let budget = avail_width.saturating_sub(usize::from(sl) + usize::from(sr));
+                if candidate_used <= budget {
+                    end = candidate_end;
+                    used = candidate_used;
+                    progressed = true;
+                }
+            } else if !expand_right_next && start > 0 {
+                let candidate_start = start - 1;
+                let candidate_used = used.saturating_add(widths[candidate_start]);
+                let (sl, sr) =
+                    indicator_flags(avail_width, candidate_start > 0, end < widths.len());
+                let budget = avail_width.saturating_sub(usize::from(sl) + usize::from(sr));
+                if candidate_used <= budget {
+                    start = candidate_start;
+                    used = candidate_used;
+                    progressed = true;
+                }
+            }
+            expand_right_next = !expand_right_next;
+        }
+        if !progressed {
+            break;
+        }
+    }
+
+    let (show_left, show_right) = indicator_flags(avail_width, start > 0, end < widths.len());
+    (start, end, show_left, show_right)
+}
+
 pub fn render_tab_bar(frame: &mut Frame, area: Rect, state: &EditorState) -> Vec<TabHitbox> {
     if area.width == 0 || area.height == 0 {
         return Vec::new();
@@ -44,24 +128,57 @@ pub fn render_tab_bar(frame: &mut Frame, area: Rect, state: &EditorState) -> Vec
     let inactive_style = Style::default()
         .fg(rgb_to_color(palette.foreground))
         .bg(rgb_to_color(palette.surface));
+    let indicator_style = Style::default()
+        .fg(rgb_to_color(palette.accent))
+        .bg(rgb_to_color(palette.surface))
+        .add_modifier(Modifier::BOLD);
 
-    let active_idx = state.buffers.active_index();
+    let buffers = state.buffers.buffers();
+    if buffers.is_empty() {
+        let widget = Paragraph::new(Line::default()).style(bar_style);
+        frame.render_widget(widget, area);
+        return Vec::new();
+    }
+
+    let active_idx = state.buffers.active_index().min(buffers.len() - 1);
+    let tabs: Vec<(String, usize)> = buffers
+        .iter()
+        .map(|buf| {
+            let dirty_marker = if buf.is_dirty() { "*" } else { "" };
+            let sanitized_name = sanitize_control_chars(&buf.display_name());
+            let full_label = format!(" {sanitized_name}{dirty_marker} ");
+            let width = Span::raw(&full_label).width();
+            (full_label, width)
+        })
+        .collect();
+    let widths: Vec<usize> = tabs.iter().map(|(_, w)| *w).collect();
+
+    let (start, end, show_left, show_right) =
+        compute_visible_tab_window(&widths, active_idx, area.width as usize);
+
     let mut spans = Vec::new();
     let mut hitboxes = Vec::new();
     let mut cursor_x = area.x;
     let area_right = area.right();
+    let inner_end_x = area_right.saturating_sub(u16::from(show_right));
 
-    for (idx, buf) in state.buffers.buffers().iter().enumerate() {
-        if cursor_x >= area_right {
+    if show_left && cursor_x < area_right {
+        spans.push(Span::styled("‹", indicator_style));
+        cursor_x = cursor_x.saturating_add(1);
+    }
+
+    for (idx, (full_label, full_width)) in tabs.iter().enumerate().take(end).skip(start) {
+        if cursor_x >= inner_end_x {
             break;
         }
 
-        let dirty_marker = if buf.is_dirty() { "*" } else { "" };
-        let sanitized_name = sanitize_control_chars(&buf.display_name());
-        let full_label = format!(" {sanitized_name}{dirty_marker} ");
-        let remaining = area_right.saturating_sub(cursor_x) as usize;
-        let visible_label: String = full_label.chars().take(remaining).collect();
-        let tab_width = visible_label.chars().count().min(u16::MAX as usize) as u16;
+        let remaining = inner_end_x.saturating_sub(cursor_x) as usize;
+        let (visible_label, rendered_width) = if *full_width <= remaining {
+            (full_label.clone(), *full_width)
+        } else {
+            truncate_to_width(full_label, remaining)
+        };
+        let tab_width = rendered_width.min(u16::MAX as usize) as u16;
         if tab_width == 0 {
             break;
         }
@@ -77,6 +194,14 @@ pub fn render_tab_bar(frame: &mut Frame, area: Rect, state: &EditorState) -> Vec
             buffer_index: idx,
         });
         cursor_x = cursor_x.saturating_add(tab_width);
+    }
+
+    if show_right && inner_end_x < area_right {
+        let pad = inner_end_x.saturating_sub(cursor_x) as usize;
+        if pad > 0 {
+            spans.push(Span::styled(" ".repeat(pad), bar_style));
+        }
+        spans.push(Span::styled("›", indicator_style));
     }
 
     let widget = Paragraph::new(Line::from(spans)).style(bar_style);
@@ -413,6 +538,128 @@ mod tests {
                     "expected 'warn' in status bar at width {width}, got: {status_text:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn tab_bar_scrolls_to_active_tab_with_overflow_indicators_and_valid_hitboxes() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let names = [
+            "alpha.md",
+            "beta.md",
+            "gamma.md",
+            "delta.md",
+            "epsilon.md",
+            "zeta.md",
+        ];
+        state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(names[0]));
+        for name in &names[1..] {
+            state.buffers.new_buffer();
+            state.buffers.active_mut().document =
+                scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(name));
+        }
+
+        let render_at = |state: &EditorState, area: Rect| -> (String, Vec<TabHitbox>) {
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.right().max(1), area.bottom().max(1)))
+                    .expect("tab bar test terminal");
+            let mut hitboxes = Vec::new();
+            terminal
+                .draw(|frame| {
+                    hitboxes = render_tab_bar(frame, area, state);
+                })
+                .expect("draw tab bar");
+            let buf = terminal.backend().buffer();
+            let mut row = String::new();
+            for x in area.x..area.right() {
+                row.push_str(buf[(x, area.y)].symbol());
+            }
+            (row, hitboxes)
+        };
+
+        let assert_valid_hitboxes = |hitboxes: &[TabHitbox], area: Rect, row: &str| {
+            let mut prev_right = area.x;
+            for hb in hitboxes {
+                assert!(hb.rect.x >= area.x);
+                assert!(hb.rect.right() <= area.right());
+                assert_eq!(hb.rect.y, area.y);
+                assert_eq!(hb.rect.height, 1);
+                assert!(hb.rect.width > 0);
+                assert!(
+                    hb.rect.x >= prev_right,
+                    "overlapping hitboxes: {hitboxes:?}"
+                );
+                prev_right = hb.rect.right();
+            }
+            // Overflow indicators must never be covered by any hitbox.
+            if let Some(left_pos) = row.chars().position(|c| c == '‹') {
+                let left_x = area.x + left_pos as u16;
+                assert!(
+                    hitboxes
+                        .iter()
+                        .all(|hb| left_x < hb.rect.x || left_x >= hb.rect.right()),
+                    "left overflow indicator overlapped hitbox"
+                );
+            }
+            if let Some(right_pos) = row.chars().position(|c| c == '›') {
+                let right_x = area.x + right_pos as u16;
+                assert!(
+                    hitboxes
+                        .iter()
+                        .all(|hb| right_x < hb.rect.x || right_x >= hb.rect.right()),
+                    "right overflow indicator overlapped hitbox"
+                );
+            }
+        };
+
+        let area = Rect::new(0, 0, 24, 1);
+
+        // Active index 0: no `‹`, has `›`, "alpha.md" visible and in hitboxes.
+        assert!(state.buffers.switch_to(0));
+        let (row0, hb0) = render_at(&state, area);
+        assert!(!row0.contains('‹'), "unexpected left indicator: {row0:?}");
+        assert!(row0.contains('›'), "expected right indicator: {row0:?}");
+        assert!(row0.contains("alpha.md"), "expected alpha.md in {row0:?}");
+        assert!(hb0.iter().any(|hb| hb.buffer_index == 0));
+        assert_valid_hitboxes(&hb0, area, &row0);
+
+        // Active index 3: has both `‹` and `›`, "delta.md" visible and in hitboxes.
+        assert!(state.buffers.switch_to(3));
+        let (row3, hb3) = render_at(&state, area);
+        assert!(row3.contains('‹'), "expected left indicator: {row3:?}");
+        assert!(row3.contains('›'), "expected right indicator: {row3:?}");
+        assert!(row3.contains("delta.md"), "expected delta.md in {row3:?}");
+        assert!(hb3.iter().any(|hb| hb.buffer_index == 3));
+        assert_valid_hitboxes(&hb3, area, &row3);
+
+        // Active index 5: has `‹`, no `›`, "zeta.md" visible and in hitboxes.
+        assert!(state.buffers.switch_to(5));
+        let (row5, hb5) = render_at(&state, area);
+        assert!(row5.contains('‹'), "expected left indicator: {row5:?}");
+        assert!(!row5.contains('›'), "unexpected right indicator: {row5:?}");
+        assert!(row5.contains("zeta.md"), "expected zeta.md in {row5:?}");
+        assert!(hb5.iter().any(|hb| hb.buffer_index == 5));
+        assert_valid_hitboxes(&hb5, area, &row5);
+
+        // Ultra-narrow widths (0, 1, 2, 3) with a long multi-byte active filename: no panic,
+        // and width 3 returns an active-tab hitbox within 0..3.
+        assert!(state.buffers.switch_to(3));
+        state.buffers.active_mut().document = scriptui_core::DocumentBuffer::empty_with_path(
+            std::path::PathBuf::from("very_long_résumé_日本語_filename.md"),
+        );
+
+        let (_row_zero, hb_zero) = render_at(&state, Rect::new(0, 0, 0, 1));
+        assert!(hb_zero.is_empty());
+
+        for width in [1u16, 2u16, 3u16] {
+            let narrow = Rect::new(0, 0, width, 1);
+            let (row_narrow, hb_narrow) = render_at(&state, narrow);
+            assert!(
+                hb_narrow.iter().any(|hb| hb.buffer_index == 3),
+                "expected active hitbox at width {width}, got {hb_narrow:?}"
+            );
+            assert_valid_hitboxes(&hb_narrow, narrow, &row_narrow);
         }
     }
 }
