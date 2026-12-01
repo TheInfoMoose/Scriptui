@@ -367,30 +367,37 @@ created_at = "2026-12-01T04:36:45Z"
 [[items.bugs]]
 id = "BUG-0052"
 title = "Bracketed paste ignores cursor position and leaves stale cursor in Find/Replace, Command Palette, and File Prompt"
-status = "pending"
+status = "closed"
 severity = "medium"
 created_at = "2026-12-01T20:40:40Z"
 
 [[items.bugs]]
 id = "BUG-0053"
 title = "FindBarState cursors are not reset on overlay/buffer transitions via pass-through shortcuts"
-status = "pending"
+status = "closed"
 severity = "medium"
 created_at = "2026-12-01T20:40:55Z"
 
 [[items.bugs]]
 id = "BUG-0054"
 title = "Overlay visible_input_slice counts scalar chars instead of display width, clipping CJK/wide inputs"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-12-01T20:41:06Z"
 
 [[items.bugs]]
 id = "BUG-0055"
 title = "No visual cursor indicator rendered in Find/Replace, Command Palette, or File Prompt inputs"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-12-01T20:41:15Z"
+
+[[items.bugs]]
+id = "BUG-0056"
+title = "Overlay visible_input_spans splits combining marks and undercounts VS16 emoji clusters"
+status = "pending"
+severity = "low"
+created_at = "2026-12-01T22:37:27Z"
 
 [[items.tasks]]
 id = "TASK-0001"

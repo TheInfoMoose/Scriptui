@@ -2,11 +2,11 @@
 id = "BUG-0052"
 type = "bug"
 title = "Bracketed paste ignores cursor position and leaves stale cursor in Find/Replace, Command Palette, and File Prompt"
-status = "pending"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-01T20:40:40Z"
-updated_at = "2026-12-01T20:41:35Z"
+updated_at = "2026-12-01T22:39:51Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-01"
+commit = "35bce17"
+summary = "Fixed in STEP 23A: cursor-aware bracketed paste across overlays"
