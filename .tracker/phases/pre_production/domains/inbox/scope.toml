@@ -993,3 +993,31 @@ title = "tui"
 status = "pending"
 severity = "medium"
 created_at = "2026-11-25T05:09:22Z"
+
+[[items.tasks]]
+id = "TASK-0094"
+title = "core,tui"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T04:09:36Z"
+
+[[items.tasks]]
+id = "TASK-0095"
+title = "core"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T04:09:36Z"
+
+[[items.tasks]]
+id = "TASK-0096"
+title = "core"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T04:09:36Z"
+
+[[items.tasks]]
+id = "TASK-0097"
+title = "tui"
+status = "open"
+severity = "medium"
+created_at = "2026-12-01T04:09:36Z"
