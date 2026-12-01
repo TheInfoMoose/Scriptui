@@ -2705,6 +2705,7 @@ Halt immediately after POST_GATE exits 0 and report verification status.
 ### STEP 21B: Preserve CommonMark Reflow for Plain-Paragraph `SoftBreak`s (`BUG-0014`)
 
 * **Recommended Command:** `/goal`
+* **Restaged:** 1
 
 ```text
 [STEP_ID]
@@ -2713,14 +2714,16 @@ STEP 21B: Emit spaces for `NodeValue::SoftBreak` in plain paragraphs while keepi
 [SCOPE_LOCK]
 ALLOWED_FILES:
   - crates/scriptui-core/src/preview.rs
+  - crates/scriptui-tui/src/preview_pane.rs
 READ_ONLY_REFS:
   - crates/scriptui-core/src/preview.rs:155-222 (prefix_stack, pending_first_prefix)
   - crates/scriptui-core/src/preview.rs:393-522 (render_blockquote, render_list)
   - crates/scriptui-core/src/preview.rs:862-960 (collect_inlines, collect_inline_node)
   - crates/scriptui-core/src/preview.rs:1357-1434 (preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines)
+  - crates/scriptui-tui/src/preview_pane.rs:254-289 (render_preview_pane_caches_until_doc_theme_or_width_changes)
 FORBIDDEN_SCOPE:
   - Any file not listed in ALLOWED_FILES.
-  - Do NOT change public types or signatures in `crates/scriptui-core/src/preview.rs`.
+  - Do NOT change public types or signatures in `crates/scriptui-core/src/preview.rs` or production code in `crates/scriptui-tui/src/preview_pane.rs`.
 
 [PRE_GATE]
 grep -qE 'fn setext_multiline_heading_underline_has_monotonic_source_lines\b' crates/scriptui-core/src/preview.rs
@@ -2735,6 +2738,8 @@ Contract & Behavior:
        - When inside a blockquote or list item (including nested blockquotes/lists and GFM alert blockquotes), emit `InlineToken::HardBreak` so pressing Enter inside a quote or bullet still renders on a new line with the container prefix/continuation indent.
        - Otherwise (plain top-level paragraphs, headings, tables, footnotes outside quote/list containers), emit a space `InlineToken::Segment` (`text: " ".to_string()` with the active `InlineStyle`) so hard-wrapped source lines reflow cleanly at the preview pane's available width.
      - Update the plain-paragraph check in `preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines` to verify that `"plain one\nplain two\n"` reflows onto a single preview line `"plain one plain two"` at width `80`, while keeping the blockquote and bullet assertions unchanged.
+  2. `crates/scriptui-tui/src/preview_pane.rs` (`render_preview_pane_caches_until_doc_theme_or_width_changes` test fixture only):
+     - Update the test Markdown fixture so its body renders enough lines to exceed the 16-row viewport height under CommonMark paragraph reflow (e.g., separate paragraphs with blank lines or list items), keeping all cache and scroll-sync assertions unchanged.
 
 Must still work:
   - Blockquote and list-item soft breaks rendering on separate lines with `│ ` and `• ` / `  ` continuation prefixes (`BUG-0012`), GFM alerts (`[!NOTE]` etc.), explicit Markdown hard line breaks (trailing `\` or two trailing spaces) in plain paragraphs, monotonic Setext heading `source_line`s (STEP 21A), narrow-width wrapping, and all existing `preview.rs` and `markdown_spell_pipeline` tests.
