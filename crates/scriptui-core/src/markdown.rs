@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 
 use comrak::nodes::{AstNode, NodeValue, Sourcepos};
 use comrak::{parse_document, Arena, Options};
@@ -234,6 +234,7 @@ pub fn parse_gfm(markdown: &str) -> GfmDocument {
         spans: Vec::new(),
         code_blocks: Vec::new(),
         skip_ranges: Vec::new(),
+        paragraph_line_ranges: Vec::new(),
     };
 
     ctx.collect(root, None);
@@ -256,6 +257,7 @@ struct CollectCtx<'s> {
     spans: Vec<MdSpan>,
     code_blocks: Vec<CodeBlockRegion>,
     skip_ranges: Vec<Range<usize>>,
+    paragraph_line_ranges: Vec<RangeInclusive<usize>>,
 }
 
 impl CollectCtx<'_> {
@@ -347,6 +349,24 @@ impl CollectCtx<'_> {
                     }
                 }
             }
+            NodeValue::Image(_) => {
+                if let Some(span) =
+                    self.line_index
+                        .sourcepos_to_span(sourcepos, offset, MdTokenKind::Link)
+                {
+                    let range = self.line_index.span_to_byte_range(&span);
+                    self.autolink_cursor = self.autolink_cursor.max(range.end);
+                }
+            }
+            NodeValue::Paragraph => {
+                if let Some(span) =
+                    self.line_index
+                        .sourcepos_to_span(sourcepos, offset, MdTokenKind::Html)
+                {
+                    self.paragraph_line_ranges
+                        .push(span.start_line..=span.end_line);
+                }
+            }
             NodeValue::Code(_) => {
                 if let Some(span) =
                     self.line_index
@@ -374,12 +394,25 @@ impl CollectCtx<'_> {
                         .unwrap_or_default()
                         .to_string();
                     let (body_start, body_end) = if cb.fenced {
+                        let (bq_depth, container_indent) = self
+                            .line_index
+                            .line_text(self.markdown, span.start_line)
+                            .map(|opening_line| {
+                                opening_fence_context(opening_line, cb.fence_char, cb.fence_offset)
+                            })
+                            .unwrap_or((0, 0));
                         let has_closing_fence = span.end_line > span.start_line
                             && self
                                 .line_index
                                 .line_text(self.markdown, span.end_line)
                                 .is_some_and(|line| {
-                                    is_closing_fence(line, cb.fence_char, cb.fence_length)
+                                    is_closing_fence(
+                                        line,
+                                        cb.fence_char,
+                                        cb.fence_length,
+                                        bq_depth,
+                                        container_indent,
+                                    )
                                 });
                         if has_closing_fence {
                             if span.end_line > span.start_line + 1 {
@@ -522,20 +555,59 @@ impl CollectCtx<'_> {
     }
 }
 
-fn is_closing_fence(line: &str, fence_char: u8, fence_length: usize) -> bool {
+fn opening_fence_context(
+    opening_line: &str,
+    fence_char: u8,
+    fence_offset: usize,
+) -> (usize, usize) {
+    let fence_pos = opening_line
+        .as_bytes()
+        .iter()
+        .position(|&b| b == fence_char)
+        .unwrap_or(0);
+    let prefix = &opening_line[..fence_pos];
+    let bq_depth = prefix.bytes().filter(|&b| b == b'>').count();
+    let after_last_bq = if let Some(last_gt) = prefix.rfind('>') {
+        let rest = &prefix[last_gt + 1..];
+        rest.strip_prefix(' ').unwrap_or(rest)
+    } else {
+        prefix
+    };
+    let container_indent = after_last_bq.len().saturating_sub(fence_offset);
+    (bq_depth, container_indent)
+}
+
+fn is_closing_fence(
+    line: &str,
+    fence_char: u8,
+    fence_length: usize,
+    bq_depth: usize,
+    container_indent: usize,
+) -> bool {
     if fence_char != b'`' && fence_char != b'~' {
         return false;
     }
-    let leading_spaces = line.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces > 3 {
+    let mut rest = line;
+    for _ in 0..bq_depth {
+        let trimmed = rest.trim_start_matches(' ');
+        let Some(after_gt) = trimmed.strip_prefix('>') else {
+            return false;
+        };
+        rest = after_gt.strip_prefix(' ').unwrap_or(after_gt);
+    }
+    let leading_spaces = rest.bytes().take_while(|&b| b == b' ').count();
+    if leading_spaces < container_indent || leading_spaces > container_indent + 3 {
         return false;
     }
-    let rest = &line[leading_spaces..];
-    let fence_count = rest.bytes().take_while(|&b| b == fence_char).count();
+    let after_indent = &rest[leading_spaces..];
+    let fence_count = after_indent
+        .bytes()
+        .take_while(|&b| b == fence_char)
+        .count();
     if fence_count < fence_length.max(3) {
         return false;
     }
-    rest[fence_count..].trim().is_empty()
+    after_indent[fence_count..].trim().is_empty()
 }
 
 fn collect_reference_link_def_skip_ranges(ctx: &mut CollectCtx<'_>) {
@@ -546,6 +618,13 @@ fn collect_reference_link_def_skip_ranges(ctx: &mut CollectCtx<'_>) {
                 && line <= span.end_line
         });
         if in_code_or_front_matter {
+            continue;
+        }
+        let in_paragraph = ctx
+            .paragraph_line_ranges
+            .iter()
+            .any(|range| range.contains(&line));
+        if in_paragraph {
             continue;
         }
         if let Some(text) = ctx.line_index.line_text(ctx.markdown, line) {
@@ -894,5 +973,79 @@ mod tests {
             .find(|s| s.kind == MdTokenKind::Heading(1))
             .expect("expected Heading(1) span");
         assert_eq!(heading_span.start_line, 3);
+    }
+
+    #[test]
+    fn parse_gfm_excludes_closing_fence_in_blockquotes_and_indented_lists() {
+        // (a) Blockquote-nested closed fenced code block.
+        let bq_md = "> ```rust\n> let x = 1;\n> ```\n";
+        let bq_doc = parse_gfm(bq_md);
+        assert_eq!(bq_doc.code_blocks.len(), 1);
+        assert_eq!(bq_doc.code_blocks[0].start_line, 1);
+        assert_eq!(bq_doc.code_blocks[0].end_line, 1);
+        assert_eq!(
+            bq_doc.is_line_in_code_block(1).map(|r| r.language.as_str()),
+            Some("rust")
+        );
+        assert!(bq_doc.is_line_in_code_block(2).is_none());
+
+        // (b) Indented list-item closed fenced code block.
+        let list_md = "- item\n    ```rust\n    let x = 1;\n    ```\n";
+        let list_doc = parse_gfm(list_md);
+        assert_eq!(list_doc.code_blocks.len(), 1);
+        assert_eq!(list_doc.code_blocks[0].start_line, 2);
+        assert_eq!(list_doc.code_blocks[0].end_line, 2);
+        assert_eq!(
+            list_doc
+                .is_line_in_code_block(2)
+                .map(|r| r.language.as_str()),
+            Some("rust")
+        );
+        assert!(list_doc.is_line_in_code_block(3).is_none());
+
+        // (c) Unclosed top-level fenced code block with 4-space-indented backticks in body.
+        let unclosed_md = "```rust\nlet x = 1;\n    ```";
+        let unclosed_doc = parse_gfm(unclosed_md);
+        assert_eq!(unclosed_doc.code_blocks.len(), 1);
+        assert_eq!(unclosed_doc.code_blocks[0].start_line, 1);
+        assert_eq!(unclosed_doc.code_blocks[0].end_line, 2);
+        assert_eq!(
+            unclosed_doc
+                .is_line_in_code_block(2)
+                .map(|r| r.language.as_str()),
+            Some("rust")
+        );
+    }
+
+    #[test]
+    fn parse_gfm_preserves_paragraph_continuation_and_advances_autolink_cursor_past_image() {
+        // (a) Paragraph continuation starting with `[note]: wrld` is not skipped as a ref def.
+        let para_md = "See below\n[note]: wrld\n";
+        let para_doc = parse_gfm(para_md);
+        let word_start = para_md.find("wrld").expect("wrld in fixture");
+        let word_end = word_start + "wrld".len();
+        assert!(!para_doc
+            .spell_skip_byte_ranges
+            .iter()
+            .any(|r| r.start < word_end && word_start < r.end));
+
+        // (b) Trailing GFM autolink after an image with the same URL resolves to the autolink.
+        let img_md = "![alt](https://example.com/a) https://example.com/a";
+        let img_doc = parse_gfm(img_md);
+        let link_spans: Vec<MdSpan> = img_doc
+            .spans
+            .iter()
+            .copied()
+            .filter(|s| s.kind == MdTokenKind::Link)
+            .collect();
+        assert_eq!(link_spans.len(), 1);
+        assert_eq!(link_spans[0].start_line, 0);
+        assert_eq!(link_spans[0].end_line, 0);
+        assert_eq!(link_spans[0].start_col, 30);
+        assert_eq!(link_spans[0].end_col, 51);
+        assert!(img_doc
+            .spell_skip_byte_ranges
+            .iter()
+            .any(|r| r.start == 30 && r.end == 51));
     }
 }
