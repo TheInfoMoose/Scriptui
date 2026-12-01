@@ -14,6 +14,7 @@ use scriptui_core::{
 
 use crate::chrome::sanitize_control_chars;
 use crate::layout_tree::rgb_to_color;
+use crate::modals::visible_input_spans;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PaletteItemKind {
@@ -200,22 +201,6 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
 }
 
-fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
-    }
-    let chars: Vec<char> = sanitized.chars().collect();
-    let len = chars.len();
-    if len <= max_chars {
-        return chars.into_iter().collect();
-    }
-    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
-    let start = (cursor_pos + 1)
-        .saturating_sub(max_chars)
-        .min(len - max_chars);
-    chars[start..start + max_chars].iter().collect()
-}
-
 pub fn render_command_palette(
     frame: &mut Frame,
     area: Rect,
@@ -237,6 +222,9 @@ pub fn render_command_palette(
     let palette = &state.theme.palette;
     let bg = rgb_to_color(palette.surface);
     let base_style = Style::default().fg(rgb_to_color(palette.foreground)).bg(bg);
+    let cursor_style = Style::default()
+        .fg(rgb_to_color(palette.cursor_fg))
+        .bg(rgb_to_color(palette.cursor_bg));
     let prompt_style = Style::default()
         .fg(rgb_to_color(palette.accent))
         .bg(bg)
@@ -274,17 +262,20 @@ pub fn render_command_palette(
     };
 
     let sanitized_query = sanitize_control_chars(&state.palette.query);
-    let visible_query = visible_input_slice(
+    let input_spans = visible_input_spans(
         &sanitized_query,
         state.palette.query_cursor,
         usize::from(inner.width.saturating_sub(2)),
+        base_style,
+        cursor_style,
     );
 
+    let mut prompt_spans = Vec::with_capacity(1 + input_spans.len());
+    prompt_spans.push(Span::styled("> ", prompt_style));
+    prompt_spans.extend(input_spans);
+
     let mut lines = Vec::with_capacity(usize::from(inner.height));
-    lines.push(Line::from(vec![
-        Span::styled("> ", prompt_style),
-        Span::styled(visible_query, base_style),
-    ]));
+    lines.push(Line::from(prompt_spans));
 
     for (idx, entry) in filtered
         .iter()
@@ -823,6 +814,76 @@ mod tests {
                     render_command_palette(frame, Rect::new(0, 0, width, height), &state, &entries);
                 })
                 .expect("narrow UTF-8 palette render");
+        }
+    }
+
+    #[test]
+    fn palette_display_width_scroll_and_cursor_highlight() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let entries = build_palette_entries(&[]);
+        state.overlay = OverlayMode::CommandPalette;
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+        let surface_bg = rgb_to_color(state.theme.palette.surface);
+
+        let cjk_query = format!("{}終", "日".repeat(13));
+        assert_eq!(cjk_query.chars().count(), 14);
+        state.palette.query = cjk_query;
+        state.palette.query_cursor = None;
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).expect("20x6 terminal");
+        terminal
+            .draw(|frame| {
+                render_command_palette(frame, Rect::new(0, 0, 20, 6), &state, &entries);
+            })
+            .expect("render CJK palette");
+        let buf = terminal.backend().buffer();
+        let prompt_y = 1u16;
+        let end_char_x = (3u16..19u16)
+            .find(|&x| buf[(x, prompt_y)].symbol() == "終")
+            .expect("expected '終' to be visible on palette prompt row");
+        let cursor_x = end_char_x + 2;
+        assert!(
+            cursor_x < 19,
+            "expected trailing cursor cell inside palette prompt row, got x={cursor_x}"
+        );
+        assert_eq!(buf[(cursor_x, prompt_y)].bg, cursor_bg);
+        assert_eq!(buf[(cursor_x, prompt_y)].fg, cursor_fg);
+        assert_eq!(buf[(19, prompt_y)].symbol(), "│");
+
+        state.palette.query = "theme".to_string();
+        state.palette.query_cursor = Some(2);
+        terminal
+            .draw(|frame| {
+                render_command_palette(frame, Rect::new(0, 0, 20, 6), &state, &entries);
+            })
+            .expect("render mid-string cursor palette");
+        let buf = terminal.backend().buffer();
+        assert_eq!(buf[(4, prompt_y)].symbol(), "h");
+        assert_eq!(buf[(4, prompt_y)].bg, surface_bg);
+        assert_eq!(buf[(5, prompt_y)].symbol(), "e");
+        assert_eq!(buf[(5, prompt_y)].bg, cursor_bg);
+        assert_eq!(buf[(5, prompt_y)].fg, cursor_fg);
+        assert_eq!(buf[(6, prompt_y)].symbol(), "m");
+        assert_eq!(buf[(6, prompt_y)].bg, surface_bg);
+
+        state.palette.query = format!("{}終", "日".repeat(13));
+        for cursor in [None, Some(0), Some(13)] {
+            state.palette.query_cursor = cursor;
+            for (width, height) in [(0u16, 0u16), (3u16, 3u16), (20u16, 5u16)] {
+                let mut narrow = Terminal::new(TestBackend::new(width.max(1), height.max(1)))
+                    .expect("narrow CJK palette terminal");
+                narrow
+                    .draw(|frame| {
+                        render_command_palette(
+                            frame,
+                            Rect::new(0, 0, width, height),
+                            &state,
+                            &entries,
+                        );
+                    })
+                    .expect("render narrow CJK palette");
+            }
         }
     }
 }

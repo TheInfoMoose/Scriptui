@@ -241,20 +241,87 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
 }
 
-fn visible_input_slice(sanitized: &str, cursor: Option<usize>, max_chars: usize) -> String {
-    if max_chars == 0 {
-        return String::new();
+fn char_display_width(ch: char) -> usize {
+    let mut buf = [0u8; 4];
+    let ch_str: &str = ch.encode_utf8(&mut buf);
+    Span::raw(ch_str).width()
+}
+
+pub(crate) fn visible_input_spans(
+    sanitized: &str,
+    cursor: Option<usize>,
+    max_cols: usize,
+    base_style: Style,
+    cursor_style: Style,
+) -> Vec<Span<'static>> {
+    if max_cols == 0 {
+        return Vec::new();
     }
+
     let chars: Vec<char> = sanitized.chars().collect();
+    let widths: Vec<usize> = chars.iter().map(|&ch| char_display_width(ch)).collect();
     let len = chars.len();
-    if len <= max_chars {
-        return chars.into_iter().collect();
-    }
     let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
-    let start = (cursor_pos + 1)
-        .saturating_sub(max_chars)
-        .min(len - max_chars);
-    chars[start..start + max_chars].iter().collect()
+
+    if cursor_pos == len {
+        let text_budget = max_cols - 1;
+        let mut start = len;
+        let mut used = 0usize;
+        while start > 0 {
+            let w = widths[start - 1];
+            if used.saturating_add(w) > text_budget {
+                break;
+            }
+            start -= 1;
+            used = used.saturating_add(w);
+        }
+
+        let mut spans = Vec::with_capacity(2);
+        if start < len {
+            let prefix: String = chars[start..len].iter().collect();
+            spans.push(Span::styled(prefix, base_style));
+        }
+        spans.push(Span::styled(" ", cursor_style));
+        return spans;
+    }
+
+    if widths[cursor_pos] > max_cols {
+        return Vec::new();
+    }
+
+    let mut start = cursor_pos;
+    let mut end = cursor_pos + 1;
+    let mut used = widths[cursor_pos];
+
+    while start > 0 {
+        let w = widths[start - 1];
+        if used.saturating_add(w) > max_cols {
+            break;
+        }
+        start -= 1;
+        used = used.saturating_add(w);
+    }
+
+    while end < len {
+        let w = widths[end];
+        if used.saturating_add(w) > max_cols {
+            break;
+        }
+        end += 1;
+        used = used.saturating_add(w);
+    }
+
+    let mut spans = Vec::with_capacity(3);
+    if start < cursor_pos {
+        let prefix: String = chars[start..cursor_pos].iter().collect();
+        spans.push(Span::styled(prefix, base_style));
+    }
+    spans.push(Span::styled(chars[cursor_pos].to_string(), cursor_style));
+    if cursor_pos + 1 < end {
+        let suffix: String = chars[cursor_pos + 1..end].iter().collect();
+        spans.push(Span::styled(suffix, base_style));
+    }
+    spans
 }
 
 pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
@@ -274,6 +341,9 @@ pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
     let palette = &state.theme.palette;
     let bg = rgb_to_color(palette.surface);
     let base_style = Style::default().fg(rgb_to_color(palette.foreground)).bg(bg);
+    let cursor_style = Style::default()
+        .fg(rgb_to_color(palette.cursor_fg))
+        .bg(rgb_to_color(palette.cursor_bg));
     let border_style = Style::default()
         .fg(rgb_to_color(palette.border_focused))
         .bg(bg);
@@ -291,13 +361,14 @@ pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
     }
 
     let sanitized_input = sanitize_control_chars(&state.file_prompt_input);
-    let visible_input = visible_input_slice(
+    let spans = visible_input_spans(
         &sanitized_input,
         state.file_prompt_cursor,
         usize::from(inner.width),
+        base_style,
+        cursor_style,
     );
-    let widget =
-        Paragraph::new(Line::from(Span::styled(visible_input, base_style))).style(base_style);
+    let widget = Paragraph::new(Line::from(spans)).style(base_style);
     frame.render_widget(widget, inner);
 }
 
@@ -748,6 +819,76 @@ mod tests {
                     render_file_prompt(frame, Rect::new(0, 0, width, height), &state);
                 })
                 .expect("narrow UTF-8 render");
+        }
+    }
+
+    #[test]
+    fn file_prompt_display_width_scroll_and_cursor_highlight() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        state.overlay = OverlayMode::OpenFilePrompt;
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+        let surface_bg = rgb_to_color(state.theme.palette.surface);
+
+        let cjk_input = format!("{}終", "日".repeat(13));
+        assert_eq!(cjk_input.chars().count(), 14);
+        state.file_prompt_input = cjk_input;
+        state.file_prompt_cursor = None;
+
+        let mut terminal = Terminal::new(TestBackend::new(20, 5)).expect("20x5 terminal");
+        terminal
+            .draw(|frame| {
+                render_file_prompt(frame, Rect::new(0, 0, 20, 5), &state);
+            })
+            .expect("render CJK file prompt");
+        let buf = terminal.backend().buffer();
+        let inner_y = 2u16;
+        let end_char_x = (1u16..19u16)
+            .find(|&x| buf[(x, inner_y)].symbol() == "終")
+            .expect("expected '終' to be visible inside inner row");
+        let cursor_x = end_char_x + 2;
+        assert!(
+            cursor_x < 19,
+            "expected trailing cursor cell inside inner width, got x={cursor_x}"
+        );
+        assert_eq!(buf[(cursor_x, inner_y)].bg, cursor_bg);
+        assert_eq!(buf[(cursor_x, inner_y)].fg, cursor_fg);
+        assert_eq!(buf[(19, inner_y)].symbol(), "│");
+
+        state.file_prompt_input = "abcde".to_string();
+        state.file_prompt_cursor = Some(2);
+        terminal
+            .draw(|frame| {
+                render_file_prompt(frame, Rect::new(0, 0, 20, 5), &state);
+            })
+            .expect("render mid-string cursor file prompt");
+        let buf = terminal.backend().buffer();
+        let b_x = (1u16..19u16)
+            .find(|&x| buf[(x, inner_y)].symbol() == "b")
+            .expect("expected 'b' in inner row");
+        let c_x = (1u16..19u16)
+            .find(|&x| buf[(x, inner_y)].symbol() == "c")
+            .expect("expected 'c' in inner row");
+        let d_x = (1u16..19u16)
+            .find(|&x| buf[(x, inner_y)].symbol() == "d")
+            .expect("expected 'd' in inner row");
+        assert_eq!(buf[(c_x, inner_y)].bg, cursor_bg);
+        assert_eq!(buf[(c_x, inner_y)].fg, cursor_fg);
+        assert_eq!(buf[(b_x, inner_y)].bg, surface_bg);
+        assert_eq!(buf[(d_x, inner_y)].bg, surface_bg);
+
+        state.file_prompt_input = format!("{}終", "日".repeat(13));
+        for cursor in [None, Some(0), Some(13)] {
+            state.file_prompt_cursor = cursor;
+            for (width, height) in [(0u16, 0u16), (1u16, 1u16), (3u16, 3u16)] {
+                let mut narrow = Terminal::new(TestBackend::new(width.max(1), height.max(1)))
+                    .expect("narrow CJK terminal");
+                narrow
+                    .draw(|frame| {
+                        render_file_prompt(frame, Rect::new(0, 0, width, height), &state);
+                    })
+                    .expect("render narrow CJK file prompt");
+            }
         }
     }
 }
