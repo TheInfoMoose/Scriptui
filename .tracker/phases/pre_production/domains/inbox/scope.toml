@@ -1067,7 +1067,7 @@ created_at = "2026-12-01T11:48:39Z"
 [[items.tasks]]
 id = "TASK-0101"
 title = "core"
-status = "open"
+status = "closed"
 severity = "medium"
 created_at = "2026-12-01T12:16:45Z"
 
