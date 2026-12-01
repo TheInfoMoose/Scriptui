@@ -6,6 +6,7 @@ use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 use scriptui_core::{Action, EditorState, OverlayMode, ScriptuiError, ScriptuiResult};
 
+use crate::chrome::sanitize_control_chars;
 use crate::layout_tree::rgb_to_color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -74,7 +75,10 @@ pub fn render_find_bar(
 
     let row0 = Line::from(vec![
         Span::styled(" Find: ", muted_style),
-        Span::styled(state.find_replace.query.pattern.clone(), query_style),
+        Span::styled(
+            sanitize_control_chars(&state.find_replace.query.pattern),
+            query_style,
+        ),
         Span::styled(format!("  {counter} "), base_style),
         Span::styled("[Aa]", case_style),
         Span::styled(" ", base_style),
@@ -95,7 +99,10 @@ pub fn render_find_bar(
         };
         let row1 = Line::from(vec![
             Span::styled(" Replace: ", muted_style),
-            Span::styled(state.find_replace.replacement.clone(), replace_style),
+            Span::styled(
+                sanitize_control_chars(&state.find_replace.replacement),
+                replace_style,
+            ),
             Span::styled(" [Enter: Replace] [Ctrl+Enter: All]", muted_style),
         ]);
         lines.push(row1);
@@ -604,5 +611,54 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn find_bar_sanitizes_control_chars_at_standard_and_narrow_widths() {
+        let pattern = "a\x1b[31m\t\u{9b}long_query_text_here";
+        let replacement = "r\x07\x1b_long_replacement_text";
+
+        let mut state = EditorState::new(AppConfig::default()).unwrap();
+        state.overlay = OverlayMode::Replace;
+        state.find_replace.query.pattern = pattern.to_string();
+        state.find_replace.replacement = replacement.to_string();
+        let bar_state = FindBarState::default();
+
+        for (width, height) in [(80, 2), (20, 2)] {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_find_bar(frame, Rect::new(0, 0, width, height), &state, bar_state);
+                })
+                .unwrap();
+
+            let buf = terminal.backend().buffer();
+            for y in 0..height {
+                for x in 0..width {
+                    let sym = buf[(x, y)].symbol();
+                    assert!(
+                        sym.chars().all(|ch| !ch.is_control()),
+                        "control char leaked at ({x}, {y}) in {width}x{height}: {sym:?}"
+                    );
+                }
+            }
+
+            if width == 80 {
+                let row0: String = (0..width).map(|x| buf[(x, 0)].symbol()).collect();
+                let row1: String = (0..width).map(|x| buf[(x, 1)].symbol()).collect();
+                assert!(
+                    row0.contains("a?[31m ?long_query_text_here"),
+                    "row0 did not contain sanitized pattern: {row0:?}"
+                );
+                assert!(
+                    row1.contains("r??_long_replacement_text"),
+                    "row1 did not contain sanitized replacement: {row1:?}"
+                );
+            }
+        }
+
+        assert_eq!(state.find_replace.query.pattern, pattern);
+        assert_eq!(state.find_replace.replacement, replacement);
     }
 }

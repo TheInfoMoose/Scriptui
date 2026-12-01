@@ -12,6 +12,7 @@ use scriptui_core::{
     ScriptuiResult,
 };
 
+use crate::chrome::sanitize_control_chars;
 use crate::layout_tree::rgb_to_color;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -253,7 +254,7 @@ pub fn render_command_palette(
     let mut lines = Vec::with_capacity(usize::from(inner.height));
     lines.push(Line::from(vec![
         Span::styled("> ", prompt_style),
-        Span::styled(state.palette.query.clone(), base_style),
+        Span::styled(sanitize_control_chars(&state.palette.query), base_style),
     ]));
 
     for (idx, entry) in filtered
@@ -267,7 +268,10 @@ pub fn render_command_palette(
         } else {
             base_style
         };
-        lines.push(Line::from(Span::styled(entry.label.clone(), style)));
+        lines.push(Line::from(Span::styled(
+            sanitize_control_chars(&entry.label),
+            style,
+        )));
     }
 
     let widget = Paragraph::new(lines).style(base_style);
@@ -485,5 +489,60 @@ mod tests {
         .unwrap();
         assert!(handled);
         assert_eq!(state.palette.query, "t");
+    }
+
+    #[test]
+    fn palette_sanitizes_control_chars_in_query_and_labels_at_standard_and_narrow_widths() {
+        let query = "theme\x1b\u{9b}";
+        let label = "theme\x1b\u{9b}\t\x07_long_theme_label_name_for_narrow_clip";
+
+        let mut state = EditorState::new(AppConfig::default()).unwrap();
+        state.overlay = OverlayMode::CommandPalette;
+        state.palette.query = query.to_string();
+
+        let entries = vec![PaletteEntry {
+            id: "theme.custom".to_string(),
+            label: label.to_string(),
+            kind: PaletteItemKind::Theme("custom".to_string()),
+        }];
+
+        for (width, height) in [(60, 10), (24, 6)] {
+            let backend = TestBackend::new(width, height);
+            let mut terminal = Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| {
+                    render_command_palette(frame, Rect::new(0, 0, width, height), &state, &entries);
+                })
+                .unwrap();
+
+            let buf = terminal.backend().buffer();
+            for y in 0..height {
+                for x in 0..width {
+                    let sym = buf[(x, y)].symbol();
+                    assert!(
+                        sym.chars().all(|ch| !ch.is_control()),
+                        "control char leaked at ({x}, {y}) in {width}x{height}: {sym:?}"
+                    );
+                }
+            }
+
+            if width == 60 {
+                let screen: String = (0..height)
+                    .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                assert!(
+                    screen.contains("> theme??"),
+                    "screen did not contain sanitized query:\n{screen}"
+                );
+                assert!(
+                    screen.contains("theme?? ?_long_theme_label_name_for_narrow_clip"),
+                    "screen did not contain sanitized label:\n{screen}"
+                );
+            }
+        }
+
+        assert_eq!(state.palette.query, query);
+        assert_eq!(entries[0].label, label);
     }
 }
