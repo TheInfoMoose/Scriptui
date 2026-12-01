@@ -560,20 +560,56 @@ fn opening_fence_context(
     fence_char: u8,
     fence_offset: usize,
 ) -> (usize, usize) {
-    let fence_pos = opening_line
-        .as_bytes()
-        .iter()
-        .position(|&b| b == fence_char)
-        .unwrap_or(0);
-    let prefix = &opening_line[..fence_pos];
-    let bq_depth = prefix.bytes().filter(|&b| b == b'>').count();
-    let after_last_bq = if let Some(last_gt) = prefix.rfind('>') {
-        let rest = &prefix[last_gt + 1..];
-        rest.strip_prefix(' ').unwrap_or(rest)
-    } else {
-        prefix
-    };
-    let container_indent = after_last_bq.len().saturating_sub(fence_offset);
+    let bytes = opening_line.as_bytes();
+    let fence_pos = bytes.iter().position(|&b| b == fence_char).unwrap_or(0);
+    let prefix = &bytes[..fence_pos];
+
+    let mut bq_depth = 0;
+    let mut col: usize = 0;
+    let mut indent_after_bq: usize = 0;
+    let mut idx = 0;
+
+    while idx < prefix.len() {
+        match prefix[idx] {
+            b' ' => {
+                col += 1;
+                indent_after_bq += 1;
+                idx += 1;
+            }
+            b'\t' => {
+                let width = 4 - (col % 4);
+                col += width;
+                indent_after_bq += width;
+                idx += 1;
+            }
+            b'>' => {
+                bq_depth += 1;
+                col += 1;
+                indent_after_bq = 0;
+                idx += 1;
+                match prefix.get(idx) {
+                    Some(&b' ') => {
+                        col += 1;
+                        idx += 1;
+                    }
+                    Some(&b'\t') => {
+                        let width = 4 - (col % 4);
+                        col += width;
+                        indent_after_bq = width - 1;
+                        idx += 1;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {
+                col += 1;
+                indent_after_bq += 1;
+                idx += 1;
+            }
+        }
+    }
+
+    let container_indent = indent_after_bq.saturating_sub(fence_offset);
     (bq_depth, container_indent)
 }
 
@@ -587,19 +623,70 @@ fn is_closing_fence(
     if fence_char != b'`' && fence_char != b'~' {
         return false;
     }
-    let mut rest = line;
+    let bytes = line.as_bytes();
+    let mut idx = 0;
+    let mut col = 0;
+    let mut pending_spaces = 0;
+
     for _ in 0..bq_depth {
-        let trimmed = rest.trim_start_matches(' ');
-        let Some(after_gt) = trimmed.strip_prefix('>') else {
+        col += pending_spaces;
+        pending_spaces = 0;
+        while let Some(&b) = bytes.get(idx) {
+            match b {
+                b' ' => {
+                    col += 1;
+                    idx += 1;
+                }
+                b'\t' => {
+                    col += 4 - (col % 4);
+                    idx += 1;
+                }
+                _ => break,
+            }
+        }
+        if bytes.get(idx) != Some(&b'>') {
             return false;
-        };
-        rest = after_gt.strip_prefix(' ').unwrap_or(after_gt);
+        }
+        idx += 1;
+        col += 1;
+        match bytes.get(idx) {
+            Some(&b' ') => {
+                idx += 1;
+                col += 1;
+            }
+            Some(&b'\t') => {
+                let width = 4 - (col % 4);
+                idx += 1;
+                col += 1;
+                pending_spaces = width - 1;
+            }
+            _ => {}
+        }
     }
-    let leading_spaces = rest.bytes().take_while(|&b| b == b' ').count();
-    if leading_spaces < container_indent || leading_spaces > container_indent + 3 {
+
+    let mut leading_indent = pending_spaces;
+    col += pending_spaces;
+    while let Some(&b) = bytes.get(idx) {
+        match b {
+            b' ' => {
+                leading_indent += 1;
+                col += 1;
+                idx += 1;
+            }
+            b'\t' => {
+                let width = 4 - (col % 4);
+                leading_indent += width;
+                col += width;
+                idx += 1;
+            }
+            _ => break,
+        }
+    }
+
+    if leading_indent < container_indent || leading_indent > container_indent + 3 {
         return false;
     }
-    let after_indent = &rest[leading_spaces..];
+    let after_indent = &line[idx..];
     let fence_count = after_indent
         .bytes()
         .take_while(|&b| b == fence_char)
@@ -1047,5 +1134,47 @@ mod tests {
             .spell_skip_byte_ranges
             .iter()
             .any(|r| r.start == 30 && r.end == 51));
+    }
+
+    #[test]
+    fn parse_gfm_handles_tab_indented_closing_fences_in_lists_and_blockquotes() {
+        // (a) Tab-indented closed fenced code block inside a list item.
+        let list_md = "- item\n\t```rust\n\tlet x = 1;\n\t```\n";
+        let list_doc = parse_gfm(list_md);
+        assert_eq!(list_doc.code_blocks.len(), 1);
+        assert_eq!(list_doc.code_blocks[0].start_line, 2);
+        assert_eq!(list_doc.code_blocks[0].end_line, 2);
+        assert_eq!(
+            list_doc
+                .is_line_in_code_block(2)
+                .map(|r| r.language.as_str()),
+            Some("rust")
+        );
+        assert!(list_doc.is_line_in_code_block(3).is_none());
+
+        // (b) Tab-indented closed fenced code block inside a blockquote.
+        let bq_md = ">\t```rust\n>\tlet x = 1;\n>\t```\n";
+        let bq_doc = parse_gfm(bq_md);
+        assert_eq!(bq_doc.code_blocks.len(), 1);
+        assert_eq!(bq_doc.code_blocks[0].start_line, 1);
+        assert_eq!(bq_doc.code_blocks[0].end_line, 1);
+        assert_eq!(
+            bq_doc.is_line_in_code_block(1).map(|r| r.language.as_str()),
+            Some("rust")
+        );
+        assert!(bq_doc.is_line_in_code_block(2).is_none());
+
+        // (c) Unclosed top-level fenced code block with tab-indented backticks in body.
+        let unclosed_md = "```rust\nlet x = 1;\n\t```";
+        let unclosed_doc = parse_gfm(unclosed_md);
+        assert_eq!(unclosed_doc.code_blocks.len(), 1);
+        assert_eq!(unclosed_doc.code_blocks[0].start_line, 1);
+        assert_eq!(unclosed_doc.code_blocks[0].end_line, 2);
+        assert_eq!(
+            unclosed_doc
+                .is_line_in_code_block(2)
+                .map(|r| r.language.as_str()),
+            Some("rust")
+        );
     }
 }
