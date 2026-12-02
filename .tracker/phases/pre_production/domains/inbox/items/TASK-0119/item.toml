@@ -4,17 +4,22 @@ schema_version = 2
 id = "TASK-0119"
 type = "task"
 title = "tui"
-status = "open"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-02T04:54:29Z"
-updated_at = "2026-12-02T04:54:29Z"
+updated_at = "2026-12-02T05:05:04Z"
 source_ref = "STEP 25B"
 
 [effort]
-logged_time_minutes = 0
+logged_time_minutes = 2
 iteration_count = 1
+last_timer_session = "TASK-0119@2026-12-02T05:02:33Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-02"
+commit = "b8977a2"
+summary = "STEP 25B: Measure Tab Bar Truncation by Unicode Grapheme Clusters (`BUG-0058`) (phased check PASS)"
