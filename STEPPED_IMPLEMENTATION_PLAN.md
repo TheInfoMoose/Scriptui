@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 23):** Fix the four overlay input defects surfaced in the Phase 22 review: cursor-aware bracketed paste in Find/Replace, Command Palette, and File Prompt (`BUG-0052`), `FindBarState` cursor reset on pass-through overlay/buffer switches (`BUG-0053`), display-width-aware horizontal input scrolling for CJK/wide characters (`BUG-0054`), and visual cursor cell highlighting across all three overlay inputs (`BUG-0055`).
+**Phase goal (Phase 24):** Close the last remaining bug (`BUG-0056`: unify `visible_input_spans` with Unicode grapheme-cluster display-width windowing and cursor highlighting across File Prompt, Command Palette, and Find/Replace), fix the failing GitHub Actions CI and Release workflows (replace retired `macos-14` runner with `macos-15` and upgrade Node.js 20 actions to Node.js 24), and prepare `CHANGELOG.md` for the `v0.1.0` release cut.
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,9 +28,9 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 23A** | `/goal` | tui | `crates/scriptui-tui/src/app.rs` | — |
-| 2 | **STEP 23B** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` | — |
-| 3 | **STEP 23C** | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` | — |
+| 1 | **STEP 24A** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs`, `crates/scriptui-tui/src/find_bar.rs` | — |
+| 2 | **STEP 24B** | `/goal` | ci | `.github/workflows/ci.yml`, `.github/workflows/release.yml` | — |
+| 3 | **STEP 24C** | `/goal` | docs | `CHANGELOG.md` | — |
 
 ### Completed
 
@@ -125,6 +125,9 @@
 | **STEP 22D** | Done (`6786eb7`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` |
 | **STEP 22E** | Done (`7f10e68`) | `/goal` | tui | `crates/scriptui-tui/tests/tui_integration.rs` |
 | **STEP 22F** | Done (`603607a`) | `/goal` | docs | `CHANGELOG.md` |
+| **STEP 23A** | Done (`35bce17`) | `/goal` | tui | `crates/scriptui-tui/src/app.rs` |
+| **STEP 23B** | Done (`00358e2`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` |
+| **STEP 23C** | Done (`eff4cc2`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` |
 
 ### Future phases
 
@@ -3396,6 +3399,198 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn find_bar_display_width_scroll_preserves_badges_and_highlights_focused_cursor' crates/scriptui-tui/src/find_bar.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 24 Step Blocks
+
+### STEP 24A: Unify `visible_input_spans` with Grapheme-Cluster Width & Cursor Rendering (`BUG-0056`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 24A: Unify `visible_input_spans` in `modals.rs` and upgrade overlay input windowing and cursor highlighting to operate on Unicode extended grapheme clusters across File Prompt, Command Palette, and Find/Replace (Advances: BUG-0056).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/modals.rs
+  - crates/scriptui-tui/src/palette.rs
+  - crates/scriptui-tui/src/find_bar.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/modals.rs:244-373 (`char_display_width`, `visible_input_spans`, `render_file_prompt`)
+  - crates/scriptui-tui/src/palette.rs:17,264-276 (`render_command_palette` call site)
+  - crates/scriptui-tui/src/find_bar.rs:7-138,202-267 (duplicate `visible_input_spans` and `render_find_bar` call sites)
+  - crates/scriptui-tui/src/chrome.rs:10-23 (`sanitize_control_chars`)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not add new crate dependencies to `Cargo.toml` or modify `Cargo.lock` (use Ratatui's built-in grapheme segmentation and width methods, e.g. `Span::styled_graphemes` and `Span::width`).
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Overlay text fields (File Prompt, Command Palette, Find, and Replace) share a single `visible_input_spans` helper that keeps combining marks attached to their base characters during scrolling and cursor highlighting and accounts for the true rendered display width of VS16/multi-codepoint emoji clusters without clipping borders or badges.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/modals.rs`:
+     - Update `pub(crate) fn visible_input_spans` to the unified signature:
+       `pub(crate) fn visible_input_spans(sanitized: &str, cursor: Option<usize>, max_cols: usize, focused: bool, text_style: Style, cursor_style: Style) -> Vec<Span<'static>>`
+     - Segment `sanitized` into Unicode extended grapheme clusters (matching Ratatui's renderer, e.g. via `Span::raw(sanitized).styled_graphemes(Style::default())`) and measure each cluster's display width as a whole cluster string (`Span::raw(cluster).width()` under `unicode-width 0.2.0`), not as a sum of per-`char` widths.
+     - Track each cluster's scalar `char` range `[char_start, char_end)` so the caller's scalar `char` cursor (`cursor: Option<usize>`, where `None` or any `idx >= char_len` means end-of-input) maps cleanly to the containing grapheme cluster `cursor_cluster` whenever `cursor_pos < char_len`.
+     - Windowing rules (always in terminal display columns and strictly on whole grapheme cluster boundaries, never slicing between a base char and its combining mark):
+       - When `max_cols == 0`: return `Vec::new()`.
+       - End-of-input (`cursor_pos == char_len`):
+         - When `focused == true`: reserve 1 column for trailing `" "` (`cursor_style`); fill `text_budget = max_cols - 1` backward by whole clusters while `used + w <= text_budget`; emit prefix (if non-empty) in `text_style` followed by `" "` in `cursor_style`.
+         - When `focused == false`: fill up to `max_cols` backward by whole clusters; emit the visible slice (if non-empty) in `text_style` with no cursor span.
+       - Mid-string (`cursor_pos < char_len`, cluster `cursor_cluster` of width `w_c`):
+         - If `w_c > max_cols`: return `Vec::new()`.
+         - Initialize visible cluster range `[cursor_cluster, cursor_cluster + 1)` with `used = w_c`; expand left by whole clusters while `used + w <= max_cols`, then expand right by whole clusters while `used + w <= max_cols`.
+         - When `focused == false`: emit one `Span` for the visible slice in `text_style`.
+         - When `focused == true`: emit prefix before `cursor_cluster` (`text_style`, if non-empty), the entire `cursor_cluster` intact in one `Span` (`cursor_style`), and suffix after `cursor_cluster` (`text_style`, if non-empty).
+     - Update `render_file_prompt` to pass `focused = true`, and remove the unused single-char `char_display_width` helper if no longer referenced in `modals.rs`.
+  2. `crates/scriptui-tui/src/palette.rs`:
+     - Update `render_command_palette` to call `visible_input_spans` with `focused = true`.
+  3. `crates/scriptui-tui/src/find_bar.rs`:
+     - Delete the duplicate local `fn visible_input_spans` and remove the unused `scriptui_core::char_display_width` import.
+     - Import `crate::modals::visible_input_spans` and call it for the Find row (`focused = query_focused`) and Replace row (`focused = replace_focused`).
+
+Must still work:
+  - All existing ASCII and double-width CJK display-width scroll, right-border preservation, Find/Replace badge preservation, and focused-only cursor highlight tests in `modals.rs`, `palette.rs`, and `find_bar.rs`.
+  - Narrow and zero-sized terminal renders `(0, 0)`, `(1, 1)`, `(3, 3)`, `(8, 2)`, `(20, 5)` never panic.
+  - All overlay cursor key handling (`Left`, `Right`, `Home`, `End`, `Backspace`, `Delete`, bracketed paste) remains unchanged.
+
+Drops: none
+
+Tests:
+  - `modals::tests::visible_input_spans_handles_combining_marks_and_vs16_emoji` (`crates/scriptui-tui/src/modals.rs`):
+    1. Render `render_file_prompt` (`20x5` `TestBackend`, `inner.width = 18`) with NFD `"e\u{0301}x"` and `file_prompt_cursor = Some(0)` and separately `Some(1)` -> inner row cell has symbol `"e\u{0301}"` with `cursor_bg`/`cursor_fg`, followed by `"x"` with `surface` bg.
+    2. Render `render_file_prompt` (`20x5`) with 10 VS16 heart clusters (`"\u{2764}\u{FE0F}".repeat(10) + "Z"`, 21 display cols) and `file_prompt_cursor = None` -> `"Z"` and its trailing cursor cell (`cursor_bg`/`cursor_fg`) appear inside `1..19` and right border `(19, inner_y)` remains `"│"`.
+    3. Call `visible_input_spans("a\u{0301}b", None, 1, false, base_style, cursor_style)` and `visible_input_spans("a\u{0301}b", None, 2, true, base_style, cursor_style)` -> emitted text contains `"b"` and contains no orphaned `"\u{0301}"`.
+    4. Render `"e\u{0301}x"` and `"\u{2764}\u{FE0F}"` at `(0, 0)`, `(1, 1)`, `(3, 3)` for cursors `None`, `Some(0)`, `Some(1)` without panic.
+  - `palette::tests::palette_handles_combining_marks_and_vs16_emoji` (`crates/scriptui-tui/src/palette.rs`):
+    1. Render `render_command_palette` (`20x6` `TestBackend`) with `"e\u{0301}x"` and `query_cursor = Some(1)` -> prompt row cell has symbol `"e\u{0301}"` with `cursor_bg`/`cursor_fg`.
+    2. Render `render_command_palette` (`20x6`) with 10 `"\u{2764}\u{FE0F}"` + `"Z"` and `query_cursor = None` -> `"Z"` and trailing cursor cell appear inside `3..19` and right border `(19, 1)` remains `"│"`.
+  - `find_bar::tests::find_bar_handles_combining_marks_and_vs16_emoji` (`crates/scriptui-tui/src/find_bar.rs`):
+    1. Render `render_find_bar` (`70x2` `TestBackend`, `OverlayMode::Find`) with `"\u{2764}\u{FE0F}".repeat(16) + "Z"` (33 display cols) and `query_cursor = None` -> row 0 contains `"Z"`, `"0/0"`, `"[Aa]"`, `"[W]"`, `"[.*]"`, `"[Alt+Enter: All]"` without clipping, and trailing cursor cell after `"Z"` has `cursor_bg`/`cursor_fg`.
+    2. Render `render_find_bar` (`70x2`, `OverlayMode::Replace`) with query `"e\u{0301}x"`, `query_cursor = Some(1)`, `focus = FindFocus::Query` -> row 0 has cell `"e\u{0301}"` with `cursor_bg`/`cursor_fg` and row 1 has no `cursor_bg`.
+    3. Render combining marks and VS16 emoji at `(0, 0)`, `(1, 1)`, `(8, 2)` without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE '^pub\(crate\) fn visible_input_spans' crates/scriptui-tui/src/modals.rs && grep -qE 'use crate::modals::visible_input_spans;' crates/scriptui-tui/src/find_bar.rs && grep -qE 'fn visible_input_spans_handles_combining_marks_and_vs16_emoji' crates/scriptui-tui/src/modals.rs && grep -qE 'fn palette_handles_combining_marks_and_vs16_emoji' crates/scriptui-tui/src/palette.rs && grep -qE 'fn find_bar_handles_combining_marks_and_vs16_emoji' crates/scriptui-tui/src/find_bar.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 24B: Fix Failing GitHub Actions CI & Release Workflows (`macos-15` & Node.js 24 Actions)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 24B: Replace retired `macos-14` runner with `macos-15` and upgrade Node.js 20 GitHub Actions (`checkout`, `upload-artifact`, `download-artifact`) to Node.js 24 versions in `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - .github/workflows/ci.yml
+  - .github/workflows/release.yml
+READ_ONLY_REFS:
+  - .github/workflows/ci.yml:1-41
+  - .github/workflows/release.yml:1-82
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not remove the `macos-test` job, `cargo-deny-action`, `aarch64-apple-darwin` release target, or `workflow_dispatch` dry-run support.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: GitHub Actions CI (`check` + `macos-test`) and Release (`x86_64-unknown-linux-gnu` + `aarch64-apple-darwin`) workflows run on supported GitHub-hosted runners (`macos-15` for Apple Silicon ARM64) and Node.js 24 actions without startup failures or Node.js 20 deprecation warnings.
+
+Contract & Behavior:
+  1. `.github/workflows/ci.yml`:
+     - Update `jobs.macos-test.runs-on` from `macos-14` to `macos-15`.
+     - Update `actions/checkout@v4` to `actions/checkout@v7` in both `check` and `macos-test` jobs.
+     - Preserve all triggers (`push`/`pull_request` on `master`), permissions (`contents: read`), Rust toolchain/cache steps, `cargo fmt`, `cargo clippy`, `cargo test`, `EmbarkStudios/cargo-deny-action@v2`, and `cargo build --release --locked`.
+  2. `.github/workflows/release.yml`:
+     - Update the `aarch64-apple-darwin` matrix entry's `os` from `macos-14` to `macos-15`.
+     - Update Node.js 20 actions to Node.js 24 major versions:
+       - `actions/checkout@v4` -> `actions/checkout@v7`
+       - `actions/upload-artifact@v4` -> `actions/upload-artifact@v7`
+       - `actions/download-artifact@v4` -> `actions/download-artifact@v8`
+     - Preserve all triggers (`tags: ["v*.*.*"]`, `workflow_dispatch`), permissions, matrix targets, tarball/SHA256 packaging script, artifact inputs (`name`, `path`, `if-no-files-found`, `merge-multiple`), and `softprops/action-gh-release@v2`.
+
+Must still work:
+  - Both workflow files remain valid YAML with unchanged job graphs (`check`, `macos-test`; `build`, `publish`) and release packaging/checksum behavior.
+
+Drops: none
+
+Tests:
+  - Static YAML and structural verification via `python3` (`yaml.safe_load`) in `POST_GATE` asserting `macos-15` in both workflows, `actions/checkout@v7`, `actions/upload-artifact@v7`, `actions/download-artifact@v8`, and zero remaining `macos-14` references in either workflow file.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && python3 -c "import yaml; ci=yaml.safe_load(open('.github/workflows/ci.yml')); rel=yaml.safe_load(open('.github/workflows/release.yml')); assert ci['jobs']['macos-test']['runs-on']=='macos-15'; assert all(any(s.get('uses')=='actions/checkout@v7' for s in j['steps']) for j in ci['jobs'].values()); assert any(m['os']=='macos-15' and m['target']=='aarch64-apple-darwin' for m in rel['jobs']['build']['strategy']['matrix']['include']); assert any(s.get('uses')=='actions/checkout@v7' for s in rel['jobs']['build']['steps']); assert any(s.get('uses')=='actions/upload-artifact@v7' for s in rel['jobs']['build']['steps']); assert any(s.get('uses')=='actions/download-artifact@v8' for s in rel['jobs']['publish']['steps']); assert 'macos-14' not in open('.github/workflows/ci.yml').read() and 'macos-14' not in open('.github/workflows/release.yml').read()"
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 24C: `v0.1.0` Release-Cut Prep (`CHANGELOG.md`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 24C: Re-stamp `CHANGELOG.md` `[0.1.0]` release date to `2026-12-01` and update its `### Added` summary to cover all shipped v0.1.0 features and hardening landed through Phase 24.
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - CHANGELOG.md:1-25
+  - Cargo.toml:5-15 (workspace package version and repository)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not bump Cargo.toml version past `0.1.0` or alter Keep a Changelog footer reference links.
+  - Do not include local filesystem paths, hostnames, or internal tracker/step IDs in `CHANGELOG.md`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: `CHANGELOG.md` is ready for the `v0.1.0` tag and GitHub Release, with the current release date (`2026-12-01`) and an accurate Keep a Changelog summary of all shipped `v0.1.0` capabilities.
+
+Contract & Behavior:
+  1. `CHANGELOG.md`:
+     - Preserve the Keep a Changelog 1.1.0 / SemVer 2.0.0 preamble, the empty `## [Unreleased]` heading, and the two footer reference links (`[Unreleased]: https://github.com/TheInfoMoose/Scriptui/compare/v0.1.0...HEAD` and `[0.1.0]: https://github.com/TheInfoMoose/Scriptui/releases/tag/v0.1.0`).
+     - Update the release section heading from `## [0.1.0] - 2026-11-22` to `## [0.1.0] - 2026-12-01`.
+     - Preserve all existing `### Added` capabilities and update/extend the bullets so `v0.1.0` accurately covers:
+       - Clean-point undo `dirty` state tracking and atomic `O_EXCL` file saves.
+       - Active-tab horizontal scrolling with overflow indicators and `Ctrl+Shift+L` select-all-occurrences seeding from the active selection or word under cursor.
+       - Inline cursor editing, cursor-aware bracketed paste, grapheme-cluster-safe display-width horizontal scrolling, and visual cursor highlighting across Find/Replace, Command Palette, and File Prompt overlays.
+       - CommonMark paragraph reflow and hard/soft line-break rendering in the live Markdown preview, plus expanded `en_US` contraction coverage and curly-apostrophe normalization in spellcheck.
+       - Unix signal handling (`SIGTERM`, `SIGHUP`, `SIGTSTP`) with guaranteed terminal state restoration and clean exit error reporting outside the alternate screen.
+
+Must still work:
+  - Keep a Changelog heading hierarchy, SemVer links, and footer compare/release links remain intact.
+  - Release build (`cargo build --release --locked`) succeeds cleanly and prints `scriptui 0.1.0` for `--version`.
+
+Drops: none
+
+Tests:
+  - Static assertions in `POST_GATE` checking `## [Unreleased]`, `## [0.1.0] - 2026-12-01`, both footer reference links, and locked release binary `--version` output (`scriptui 0.1.0`).
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE '^## \[Unreleased\]$' CHANGELOG.md && grep -qE '^## \[0\.1\.0\] - 2026-12-01$' CHANGELOG.md && grep -qE '^\[Unreleased\]: https://github\.com/TheInfoMoose/Scriptui/compare/v0\.1\.0\.\.\.HEAD$' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md && cargo build --release --locked && "${CARGO_TARGET_DIR:-target}/release/scriptui" --version | grep -qE '^scriptui 0\.1\.0$'
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
