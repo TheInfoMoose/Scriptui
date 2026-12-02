@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 25):** Resolve the two Phase 24 review follow-ups before tagging `v0.1.0`: upgrade `.github/workflows/release.yml` from `softprops/action-gh-release@v2` (Node 20) to `@v3` (Node 24) (`BUG-0057`) and upgrade tab bar `truncate_to_width` in `crates/scriptui-tui/src/chrome.rs` to measure whole Unicode grapheme clusters (`BUG-0058`).
+**Phase goal (Phase 26):** Resolve the four Phase 25 review Unicode display-width and grapheme-cluster follow-ups: measure and truncate `render_status_bar` by grapheme width and strengthen tab-bar grapheme tests (`BUG-0059`, `TASK-0120`), upgrade `preview.rs` `wrap_segments` hard-break and `truncate_segments` to whole grapheme clusters (`BUG-0060`), and size `render_spell_quick_fix` and `render_confirm_modal` by Unicode display width (`BUG-0061`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,8 +28,9 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 25A** | `/goal` | ci | `.github/workflows/release.yml` | — |
-| 2 | **STEP 25B** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
+| 1 | **STEP 26A** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
+| 2 | **STEP 26B** | `/goal` | preview | `crates/scriptui-core/Cargo.toml`, `Cargo.lock`, `crates/scriptui-core/src/preview.rs` | — |
+| 3 | **STEP 26C** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs` | — |
 
 ### Completed
 
@@ -130,6 +131,8 @@
 | **STEP 24A** | Done (`21bb98a`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs`, `crates/scriptui-tui/src/find_bar.rs` |
 | **STEP 24B** | Done (`b4b24aa`) | `/goal` | ci | `.github/workflows/ci.yml`, `.github/workflows/release.yml` |
 | **STEP 24C** | Done (`6a24d26`) | `/goal` | docs | `CHANGELOG.md` |
+| **STEP 25A** | Done (`eb5f058`) | `/goal` | ci | `.github/workflows/release.yml` |
+| **STEP 25B** | Done (`b8977a2`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
 
 ### Future phases
 
@@ -3707,6 +3710,209 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width' crates/scriptui-tui/src/chrome.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+
+---
+
+## Phase 26 Step Blocks
+
+### STEP 26A: Measure Status Bar by Grapheme Width & Strengthen Tab Bar Grapheme Tests (`BUG-0059`, `TASK-0120`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 26A: Update `render_status_bar` in `crates/scriptui-tui/src/chrome.rs` to measure and truncate by Unicode grapheme display width via `Span::width` and `truncate_to_width`, and strengthen the tab-bar grapheme truncation test for leading zero-width and multi-scalar regional indicator flag graphemes (Advances: BUG-0059, TASK-0120).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/chrome.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:47-63 (truncate_to_width)
+  - crates/scriptui-tui/src/chrome.rs:310-405 (render_status_bar)
+  - crates/scriptui-tui/src/chrome.rs:668-790 (tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `render_status_bar`, `render_tab_bar`, `TabHitbox`, `render_preview_edge_tab`, or `render_split_divider`.
+  - Do not alter status bar field order, separators (` │ `), styling, or dirty marker (`*`).
+  - Do not add new crate dependencies.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Wide CJK characters, VS16 emoji, regional indicator flags, and NFD combining marks in the status bar filename, status message, locale, or theme name never miscompute padding, clip right-side telemetry off-screen, or split grapheme clusters on truncation; and the tab-bar truncation test explicitly exercises the `max_width == 0` zero-width guard and multi-scalar non-zero-width graphemes.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/chrome.rs` (`render_status_bar`):
+     - Measure `right_width` via `Span::raw(&right_text).width()` and `left_full_width` via `Span::raw(&left_name).width().saturating_add(Span::raw(&status_msg).width())` instead of `.chars().count()`.
+     - Full-fit branch (`left_full_width.saturating_add(1).saturating_add(right_width) <= total_width`):
+       - Emit `left_name`, optional `status_msg`, `" ".repeat(total_width.saturating_sub(left_full_width + right_width))`, and the existing right-side styled spans so right-side telemetry remains flush-right inside `area`.
+     - Left-truncation branch (`right_width <= total_width`):
+       - Compute `left_budget = total_width.saturating_sub(right_width.saturating_add(1))`, build `left_combined = format!("{left_name}{status_msg}")`, and truncate with `truncate_to_width(&left_combined, left_budget)` to get `(truncated_left, left_used)`.
+       - Emit `truncated_left` (when non-empty), `" ".repeat(total_width.saturating_sub(left_used.saturating_add(right_width)))`, and `right_text`.
+       - Never exceed `left_budget`, never split a grapheme cluster, and never clip `right_text` off-screen.
+     - Narrow right-truncation branch (`right_width > total_width`):
+       - Truncate `right_text` via `truncate_to_width(&right_text, total_width)` and emit the truncated string (when non-empty) so rendered columns never exceed `total_width` and never split grapheme clusters.
+  2. `crates/scriptui-tui/src/chrome.rs` (`chrome::tests::tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width`):
+     - Retain all existing assertions and add:
+       - `truncate_to_width("\u{0301}a", 0) == ("", 0)` (leading zero-width combining mark at `max_width == 0`).
+       - `truncate_to_width("\u{1F1FA}\u{1F1F8}x", 1) == ("", 0)` and `truncate_to_width("\u{1F1FA}\u{1F1F8}\u{1F1FA}\u{1F1F8}", 3) == ("\u{1F1FA}\u{1F1F8}", 2)` with `Span::raw(&out).width() == 2`.
+       - Real `render_tab_bar` render via `TestBackend` at `Rect::new(0, 0, 11, 1)` with active buffer `"\u{1F1FA}\u{1F1F8}".repeat(6) + ".md"` and second buffer `"next.md"`, asserting cell `(10, 0)` is `"›"`, cell `(9, 0)` is `" "`, sole `TabHitbox` is `Rect::new(0, 0, 9, 1)` (`buffer_index == 0`), and no cell in `0..10` contains an isolated half-flag (`"\u{1F1FA}"` or `"\u{1F1F8}"`).
+
+Must still work:
+  - `chrome_renders_tabs_edge_handle_and_telemetry_status_bar`, `chrome_sanitizes_control_chars_in_tabs_and_status_bar`, and `tab_bar_scrolls_to_active_tab_with_overflow_indicators_and_valid_hitboxes`.
+  - All existing `scriptui-tui` unit and integration tests.
+
+Drops: none
+
+Tests:
+  - `chrome::tests::tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width` (strengthened per Contract item 2 above).
+  - `chrome::tests::status_bar_measures_and_truncates_wide_and_grapheme_text` (`crates/scriptui-tui/src/chrome.rs`):
+    1. Full-fit wide CJK + emoji status bar: default `EditorState` with active filename `"日本語.md"`, `status_message = Some("保存🔥".to_string())`, rendered via `render_status_bar` into `Rect::new(0, 0, 68, 1)` -> cells `21..68` equal `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ crt_amber "` (flush-right, zero clipping) and cells `0..21` contain `"日"`, `"本"`, `"語"`, `"保"`, `"存"`, `"🔥"`.
+    2. Left-truncation with VS16 emoji + regional indicator flags: active filename `"\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}".repeat(4) + ".md"`, `status_message = None`, rendered into `Rect::new(0, 0, 56, 1)` -> cells `9..56` equal `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ crt_amber "`, cells `0..9` contain `"\u{2764}\u{FE0F}"` and `"\u{1F1FA}\u{1F1F8}"`, and zero cells equal isolated `"\u{1F1FA}"`, `"\u{1F1F8}"`, `"\u{2764}"`, or `"\u{FE0F}"`.
+    3. Left-truncation with NFD combining marks: active filename `"e\u{0301}".repeat(10) + ".md"`, `status_message = None`, rendered into `Rect::new(0, 0, 54, 1)` -> cells `7..54` equal `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ crt_amber "`, cells `0..7` contain `"e\u{0301}"`, and zero cells equal orphaned `"\u{0301}"`.
+    4. Narrow right-truncation and ultra-narrow widths: set `state.theme.name = "\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}テーマ".to_string()` and render `render_status_bar` at `Rect::new(0, 0, 38, 1)` (boundary inside flag) and `Rect::new(0, 0, 40, 1)` (boundary inside VS16 heart) -> zero cells equal isolated `"\u{1F1FA}"`, `"\u{1F1F8}"`, `"\u{2764}"`, or `"\u{FE0F}"`; also render at widths `0, 1, 2, 3` without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn status_bar_measures_and_truncates_wide_and_grapheme_text' crates/scriptui-tui/src/chrome.rs && grep -qE 'fn tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width' crates/scriptui-tui/src/chrome.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 26B: Measure Preview Wrapping & Table Truncation by Unicode Grapheme Clusters (`BUG-0060`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 26B: Upgrade `wrap_segments` hard-break and `truncate_segments` in `crates/scriptui-core/src/preview.rs` to iterate extended Unicode grapheme clusters measured with `UnicodeWidthStr::width` so VS16 emoji, flags, and combining marks never overflow preview widths or split mid-grapheme (Advances: BUG-0060).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/Cargo.toml
+  - Cargo.lock
+  - crates/scriptui-core/src/preview.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/Cargo.toml:13-23 (scriptui-core dependencies)
+  - crates/scriptui-core/src/preview.rs:1-4 (unicode_width imports)
+  - crates/scriptui-core/src/preview.rs:765-805 (table row rendering using truncate_segments and segments_char_width)
+  - crates/scriptui-core/src/preview.rs:1108-1172 (wrap_segments)
+  - crates/scriptui-core/src/preview.rs:1208-1249 (segments_char_width, truncate_segments)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change public signatures of `build_preview`, `PreviewDocument`, or `PreviewLine`.
+  - Do not edit `deny.toml` or introduce any crate not already present in `Cargo.lock` (`unicode-segmentation = "1"` resolves to existing `1.13.3`).
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Markdown preview hard-wrapping of long unbreakable tokens and table-cell truncation measure whole extended Unicode grapheme clusters consistently with `UnicodeWidthStr::width`, keeping table borders aligned and never splitting VS16 emoji, regional indicator flags, or NFD combining sequences across lines or at truncation boundaries.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/Cargo.toml` and `Cargo.lock`:
+     - Add `unicode-segmentation = "1"` to `[dependencies]` of `scriptui-core` (resolving against the `unicode-segmentation 1.13.3` entry already in `Cargo.lock` with `cargo deny check licenses bans sources` passing).
+  2. `crates/scriptui-core/src/preview.rs`:
+     - Replace `UnicodeWidthChar` usage with `unicode_segmentation::UnicodeSegmentation` and `UnicodeWidthStr::width`, removing the now-unused `UnicodeWidthChar` import.
+     - In `wrap_segments` (hard-break branch when `piece_width > max_width`):
+       - Iterate extended grapheme clusters via `piece.graphemes(true)` and measure each cluster with `UnicodeWidthStr::width(grapheme)`.
+       - Flush the accumulated `chunk` to `lines` whenever `chunk_w > 0 && chunk_w.saturating_add(grapheme_w) > max_width`, then append `grapheme` to `chunk` and add `grapheme_w` to `chunk_w`.
+       - Never split a multi-scalar grapheme cluster; if a single grapheme is wider than `max_width` (e.g., width 2 when `max_width == 1`), emit that grapheme intact on its own line rather than splitting or looping.
+     - In `truncate_segments`:
+       - Preserve `remaining == 0` early break so `max_width == 0` returns an empty `Vec` even for leading zero-width graphemes (e.g., `"\u{0301}a"`).
+       - When `seg_w > remaining`, iterate `seg.text.graphemes(true)` with `UnicodeWidthStr::width(grapheme)`, stopping before appending any grapheme where `used.saturating_add(grapheme_w) > remaining`.
+       - Returned segments always satisfy `segments_char_width(&out) <= max_width` with zero split grapheme clusters.
+
+Must still work:
+  - `wide_table_shrinks_and_measures_display_width`, `preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks`, `setext_multiline_heading_underline_has_monotonic_source_lines`, and all existing `scriptui-core` / `scriptui-tui` preview tests.
+  - `cargo deny check licenses bans sources` exits 0 with no new policy violations.
+
+Drops: none
+
+Tests:
+  - `preview::tests::preview_wraps_and_truncates_grapheme_clusters_without_splitting` (`crates/scriptui-core/src/preview.rs`):
+    1. Direct `wrap_segments`:
+       - Single segment `"\u{2764}\u{FE0F}".repeat(12)` at `max_width = 10` -> 3 lines (widths 10, 10, 4); every line has `UnicodeWidthStr::width <= 10`, joining all lines equals the original string, and no line contains an unpaired `'\u{2764}'` or `'\u{FE0F}'`.
+       - Single segment `"\u{1F1FA}\u{1F1F8}".repeat(6)` at odd `max_width = 5` -> 3 lines of 2 intact flags each (width 4 each); no line contains an unpaired `'\u{1F1FA}'` or `'\u{1F1F8}'`.
+       - Single segment `"\u{1F1FA}\u{1F1F8}a"` at `max_width = 1` -> 2 lines (`"\u{1F1FA}\u{1F1F8}"`, `"a"`), keeping the wide grapheme intact.
+    2. Direct `truncate_segments`:
+       - `"\u{2764}\u{FE0F}".repeat(10)` at `max_width = 5` -> `"\u{2764}\u{FE0F}\u{2764}\u{FE0F}"` (`segments_char_width == 4 <= 5`).
+       - `"\u{1F1FA}\u{1F1F8}".repeat(6)` at odd `max_width = 5` -> `"\u{1F1FA}\u{1F1F8}\u{1F1FA}\u{1F1F8}"` (`segments_char_width == 4 <= 5`, no split flag).
+       - `"\u{0301}a"` at `max_width = 0` -> empty `Vec`.
+    3. End-to-end `build_preview` at `width = 24` on Markdown containing an unbreakable paragraph of `"\u{2764}\u{FE0F}".repeat(12)` + `"\u{1F1FA}\u{1F1F8}".repeat(8)` and a 2-column GFM table with 2 data rows putting `"\u{2764}\u{FE0F}".repeat(10)` and `"\u{1F1FA}\u{1F1F8}".repeat(8)` in both column positions -> every line in `doc.plain_lines()` has `UnicodeWidthStr::width <= 24`, every table border/row line (`┌`, `├`, `└`, `│`) has identical display width equal to the top border, and zero lines contain split VS16 hearts or unpaired regional indicators.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo deny check licenses bans sources && grep -qE '^unicode-segmentation\s*=' crates/scriptui-core/Cargo.toml && grep -qE 'fn preview_wraps_and_truncates_grapheme_clusters_without_splitting' crates/scriptui-core/src/preview.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 26C: Size Spell Popup & Confirm Modal by Unicode Display Width (`BUG-0061`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 26C: Compute `desired_width` in `render_spell_quick_fix` and `render_confirm_modal` (`crates/scriptui-tui/src/modals.rs`) from Unicode display width (`Span::width`) via a shared helper so wide CJK/emoji words, titles, and suggestions are never clipped by undersized modal boxes (Advances: BUG-0061).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/modals.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/modals.rs:14-106 (centered_rect, render_spell_quick_fix)
+  - crates/scriptui-tui/src/modals.rs:157-201 (render_confirm_modal)
+  - crates/scriptui-tui/src/modals.rs:564-635 (spell_popup_confirm_modal_and_save_as_prompt_roundtrip)
+  - crates/scriptui-tui/src/modals.rs:718-755 (SpellQuickFixState test construction pattern)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `centered_rect`, `render_spell_quick_fix`, `handle_spell_quick_fix_key`, `render_confirm_modal`, `handle_confirm_modal_key`, `render_file_prompt`, or `handle_file_prompt_key`.
+  - Do not change modal title, body, or action wording.
+  - Do not add new crate dependencies.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Both `render_spell_quick_fix` and `render_confirm_modal` calculate their modal width from rendered Unicode display columns rather than scalar `.chars().count()`, fitting wide CJK/emoji words and suggestions cleanly inside the modal borders while still clamping safely at narrow terminal sizes.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/modals.rs`:
+     - Introduce a private helper `fn modal_desired_width(title: &str, lines: &[&str], min_width: u16) -> u16` (or generic `impl IntoIterator<Item = impl AsRef<str>>`) that computes the maximum `Span::raw(...).width()` across `title` and every line in `lines`, converts with `u16::try_from(...).unwrap_or(u16::MAX)`, adds `4` via `.saturating_add(4)`, and clamps with `.max(min_width)`.
+     - Update `render_spell_quick_fix` to compute `desired_width` via `modal_desired_width(&title, ..., 40)` instead of `.chars().count()`.
+     - Update `render_confirm_modal` to compute `desired_width` via `modal_desired_width(title, &[body], 0)` instead of `.chars().count()`.
+     - Preserve `centered_rect(area, desired_width, desired_height)` clamping so narrow and zero-sized terminal areas render safely without panic.
+
+Must still work:
+  - `spell_popup_confirm_modal_and_save_as_prompt_roundtrip`, `modals_sanitize_control_chars_in_spell_and_file_prompts`, and all existing `modals.rs` and `tui_integration.rs` tests.
+  - Confirm modal rendered widths for ASCII/em-dash copy remain `50` (`ConfirmQuit`) and `51` (`ConfirmCloseBuffer`).
+
+Drops: none
+
+Tests:
+  - `modals::tests::spell_popup_and_confirm_modal_size_by_unicode_display_width` (`crates/scriptui-tui/src/modals.rs`):
+    1. Direct `modal_desired_width` checks:
+       - Wide CJK line (`"日".repeat(25)`, 50 display cols) with `title = " Spellcheck: test "` and `min_width = 40` -> `54`.
+       - Wide emoji title (`format!("{} ", " 🔥".repeat(12))`, 37 display cols) with `lines = &["ok"]` and `min_width = 0` -> `41`.
+       - NFD combining-mark line (`"e\u{0301}".repeat(30)`, 30 display cols, 60 chars) with `title = " T "` and `min_width = 0` -> `34`.
+    2. Real `render_spell_quick_fix` render via `TestBackend` (`80x16`) with `OverlayMode::SpellQuickFix`, misspelled word `"日本語テスト漢字単語文字列"` (13 CJK chars = 26 cols), and suggestion `"提案候補".repeat(7)` (28 CJK chars = 56 cols):
+       - Inspect the top border row containing `'┌'` and `'┐'`: rendered modal width equals `60` (`56 + 4`).
+       - Verify inside the modal inner rows (`x` strictly between `'│'` borders) that both the full wide suggestion (`"提案候補".repeat(7)`) and `"Add '日本語テスト漢字単語文字列' to Personal Dictionary"` appear complete without clipping into the right border `'│'`.
+    3. Real `render_confirm_modal` render via `TestBackend` (`70x16`) for `OverlayMode::ConfirmQuit` (box width `50`, full quit prompt inside borders) and `OverlayMode::ConfirmCloseBuffer` (box width `51`, full close prompt inside borders).
+    4. Narrow and zero-sized renders (`(0, 0)`, `(1, 1)`, `(3, 3)`, `(12, 5)`) for both `render_spell_quick_fix` (with the wide CJK word/suggestion) and `render_confirm_modal` complete without panic, and at `(12, 5)` borders (`┌`, `┐`, `└`, `┘`) appear at the clamped modal corners.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn modal_desired_width' crates/scriptui-tui/src/modals.rs && grep -qE 'fn spell_popup_and_confirm_modal_size_by_unicode_display_width' crates/scriptui-tui/src/modals.rs
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
