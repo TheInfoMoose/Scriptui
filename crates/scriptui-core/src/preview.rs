@@ -1,6 +1,7 @@
 use comrak::nodes::{AstNode, ListType, NodeValue, Sourcepos, TableAlignment};
 use comrak::{parse_document, Arena};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::highlight::{CodeHighlighter, StyleFlags, StyledSegment};
 use crate::markdown::gfm_options;
@@ -1143,21 +1144,21 @@ fn wrap_segments(segments: &[StyledSegment], max_width: usize) -> Vec<Vec<Styled
             } else {
                 let mut chunk = String::new();
                 let mut chunk_w = 0usize;
-                for ch in piece.chars() {
-                    let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-                    if chunk_w > 0 && chunk_w + ch_w > max_width {
+                for grapheme in piece.graphemes(true) {
+                    let grapheme_w = UnicodeWidthStr::width(grapheme);
+                    if chunk_w > 0 && chunk_w.saturating_add(grapheme_w) > max_width {
                         push_coalesced(&mut current, &chunk, seg.fg, seg.bg, seg.flags);
                         lines.push(std::mem::take(&mut current));
                         chunk.clear();
                         chunk_w = 0;
                         current_width = 0;
                     }
-                    chunk.push(ch);
-                    chunk_w += ch_w;
+                    chunk.push_str(grapheme);
+                    chunk_w = chunk_w.saturating_add(grapheme_w);
                 }
                 if !chunk.is_empty() {
                     push_coalesced(&mut current, &chunk, seg.fg, seg.bg, seg.flags);
-                    current_width += chunk_w;
+                    current_width = current_width.saturating_add(chunk_w);
                 }
             }
         }
@@ -1226,13 +1227,13 @@ fn truncate_segments(segments: &[StyledSegment], max_width: usize) -> Vec<Styled
         } else {
             let mut truncated = String::new();
             let mut used = 0usize;
-            for ch in seg.text.chars() {
-                let ch_w = UnicodeWidthChar::width(ch).unwrap_or(0);
-                if used + ch_w > remaining {
+            for grapheme in seg.text.graphemes(true) {
+                let grapheme_w = UnicodeWidthStr::width(grapheme);
+                if used.saturating_add(grapheme_w) > remaining {
                     break;
                 }
-                truncated.push(ch);
-                used += ch_w;
+                truncated.push_str(grapheme);
+                used = used.saturating_add(grapheme_w);
             }
             if !truncated.is_empty() {
                 out.push(StyledSegment {
@@ -1562,5 +1563,126 @@ mod tests {
             narrow_line2_idx > narrow_line1_idx,
             "expected explicit hard break at narrow width, got:\n{joined_narrow}"
         );
+    }
+
+    #[test]
+    fn preview_wraps_and_truncates_grapheme_clusters_without_splitting() {
+        let make_seg = |text: String| StyledSegment {
+            text,
+            fg: RgbColor {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            bg: None,
+            flags: StyleFlags::default(),
+        };
+        let join_line =
+            |segs: &[StyledSegment]| -> String { segs.iter().map(|s| s.text.as_str()).collect() };
+        let assert_intact_clusters = |line: &str| {
+            let without_hearts = line.replace("\u{2764}\u{FE0F}", "");
+            assert!(
+                !without_hearts.contains('\u{2764}') && !without_hearts.contains('\u{FE0F}'),
+                "split VS16 heart in line: {line:?}"
+            );
+            let without_flags = line.replace("\u{1F1FA}\u{1F1F8}", "");
+            assert!(
+                !without_flags.contains('\u{1F1FA}') && !without_flags.contains('\u{1F1F8}'),
+                "split regional indicator flag in line: {line:?}"
+            );
+        };
+
+        // 1. Direct wrap_segments
+        let hearts_12 = "\u{2764}\u{FE0F}".repeat(12);
+        let wrapped_hearts = wrap_segments(&[make_seg(hearts_12.clone())], 10);
+        let heart_lines: Vec<String> = wrapped_hearts.iter().map(|l| join_line(l)).collect();
+        assert_eq!(heart_lines.len(), 3);
+        let heart_widths: Vec<usize> = heart_lines
+            .iter()
+            .map(|l| UnicodeWidthStr::width(l.as_str()))
+            .collect();
+        assert_eq!(heart_widths, vec![10, 10, 4]);
+        for line in &heart_lines {
+            assert!(UnicodeWidthStr::width(line.as_str()) <= 10);
+            assert_intact_clusters(line);
+        }
+        assert_eq!(heart_lines.concat(), hearts_12);
+
+        let flags_6 = "\u{1F1FA}\u{1F1F8}".repeat(6);
+        let wrapped_flags = wrap_segments(&[make_seg(flags_6)], 5);
+        let flag_lines: Vec<String> = wrapped_flags.iter().map(|l| join_line(l)).collect();
+        assert_eq!(flag_lines.len(), 3);
+        for line in &flag_lines {
+            assert_eq!(line, &"\u{1F1FA}\u{1F1F8}".repeat(2));
+            assert_eq!(UnicodeWidthStr::width(line.as_str()), 4);
+            assert_intact_clusters(line);
+        }
+
+        let wide_then_ascii = "\u{1F1FA}\u{1F1F8}a".to_string();
+        let wrapped_narrow = wrap_segments(&[make_seg(wide_then_ascii)], 1);
+        let narrow_lines: Vec<String> = wrapped_narrow.iter().map(|l| join_line(l)).collect();
+        assert_eq!(narrow_lines, vec!["\u{1F1FA}\u{1F1F8}", "a"]);
+
+        // 2. Direct truncate_segments
+        let trunc_hearts = truncate_segments(&[make_seg("\u{2764}\u{FE0F}".repeat(10))], 5);
+        assert_eq!(join_line(&trunc_hearts), "\u{2764}\u{FE0F}\u{2764}\u{FE0F}");
+        assert_eq!(segments_char_width(&trunc_hearts), 4);
+        assert!(segments_char_width(&trunc_hearts) <= 5);
+        assert_intact_clusters(&join_line(&trunc_hearts));
+
+        let trunc_flags = truncate_segments(&[make_seg("\u{1F1FA}\u{1F1F8}".repeat(6))], 5);
+        assert_eq!(
+            join_line(&trunc_flags),
+            "\u{1F1FA}\u{1F1F8}\u{1F1FA}\u{1F1F8}"
+        );
+        assert_eq!(segments_char_width(&trunc_flags), 4);
+        assert!(segments_char_width(&trunc_flags) <= 5);
+        assert_intact_clusters(&join_line(&trunc_flags));
+
+        let trunc_zero = truncate_segments(&[make_seg("\u{0301}a".to_string())], 0);
+        assert!(trunc_zero.is_empty());
+
+        // 3. End-to-end build_preview at width = 24
+        let hearts_10 = "\u{2764}\u{FE0F}".repeat(10);
+        let flags_8 = "\u{1F1FA}\u{1F1F8}".repeat(8);
+        let md = format!(
+            "{hearts_12}{flags_8}\n\n\
+             | Col A | Col B |\n\
+             |-------|-------|\n\
+             | {hearts_10} | {flags_8} |\n\
+             | {flags_8} | {hearts_10} |\n"
+        );
+        let theme = default_theme().expect("default theme");
+        let doc = build_preview(&md, &theme, 24);
+        let plain = doc.plain_lines();
+        assert!(!plain.is_empty(), "expected non-empty preview lines");
+
+        for line in &plain {
+            let display_w = UnicodeWidthStr::width(line.as_str());
+            assert!(
+                display_w <= 24,
+                "expected line display width <= 24, got {display_w} for line: {line:?}"
+            );
+            assert_intact_clusters(line);
+        }
+
+        let table_lines: Vec<&String> = plain
+            .iter()
+            .filter(|l| {
+                l.starts_with('┌') || l.starts_with('├') || l.starts_with('└') || l.starts_with('│')
+            })
+            .collect();
+        assert!(
+            table_lines.len() >= 5,
+            "expected table borders and rows, got: {table_lines:?}"
+        );
+        let top_width = UnicodeWidthStr::width(table_lines[0].as_str());
+        for line in &table_lines {
+            let w = UnicodeWidthStr::width(line.as_str());
+            assert_eq!(
+                w, top_width,
+                "table border/row width mismatch: expected {top_width}, got {w} for line: {line:?}"
+            );
+        }
     }
 }

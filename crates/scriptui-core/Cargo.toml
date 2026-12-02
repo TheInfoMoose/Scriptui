@@ -19,6 +19,7 @@ thiserror = "2"
 comrak = { version = "0.29", default-features = false }
 syntect = { version = "5", default-features = false, features = ["default-fancy"] }
 spellbook = "0.4"
+unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]
