@@ -361,16 +361,22 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, state: &EditorState) {
     );
 
     let total_width = area.width as usize;
-    let right_len = right_text.chars().count();
-    let left_full_len = left_name.chars().count() + status_msg.chars().count();
+    let right_width = Span::raw(&right_text).width();
+    let left_full_width = Span::raw(&left_name)
+        .width()
+        .saturating_add(Span::raw(&status_msg).width());
 
     let mut spans = Vec::new();
-    if left_full_len + 1 + right_len <= total_width {
+    if left_full_width
+        .saturating_add(1)
+        .saturating_add(right_width)
+        <= total_width
+    {
         spans.push(Span::styled(left_name, accent_style));
         if !status_msg.is_empty() {
             spans.push(Span::styled(status_msg, fg_style));
         }
-        let pad = total_width.saturating_sub(left_full_len + right_len);
+        let pad = total_width.saturating_sub(left_full_width.saturating_add(right_width));
         spans.push(Span::styled(" ".repeat(pad), muted_style));
         spans.push(Span::styled(cursor_str, accent_style));
         if !multi_cursor_str.is_empty() {
@@ -384,20 +390,21 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, state: &EditorState) {
         spans.push(Span::styled(locale_str, muted_style));
         spans.push(Span::styled(" │ ", muted_style));
         spans.push(Span::styled(format!("{theme_str} "), accent_style));
-    } else if right_len <= total_width {
-        let left_budget = total_width.saturating_sub(right_len + 1);
+    } else if right_width <= total_width {
+        let left_budget = total_width.saturating_sub(right_width.saturating_add(1));
         let left_combined = format!("{left_name}{status_msg}");
-        let truncated_left: String = left_combined.chars().take(left_budget).collect();
-        let left_used = truncated_left.chars().count();
+        let (truncated_left, left_used) = truncate_to_width(&left_combined, left_budget);
         if !truncated_left.is_empty() {
             spans.push(Span::styled(truncated_left, accent_style));
         }
-        let pad = total_width.saturating_sub(left_used + right_len);
+        let pad = total_width.saturating_sub(left_used.saturating_add(right_width));
         spans.push(Span::styled(" ".repeat(pad), muted_style));
         spans.push(Span::styled(right_text, fg_style));
     } else {
-        let truncated_right: String = right_text.chars().take(total_width).collect();
-        spans.push(Span::styled(truncated_right, fg_style));
+        let (truncated_right, _right_used) = truncate_to_width(&right_text, total_width);
+        if !truncated_right.is_empty() {
+            spans.push(Span::styled(truncated_right, fg_style));
+        }
     }
 
     let widget = Paragraph::new(Line::from(spans)).style(fg_style);
@@ -692,6 +699,19 @@ mod tests {
         assert_eq!(width, 2);
         assert_eq!(Span::raw(&out).width(), 2);
 
+        let (out, width) = truncate_to_width("\u{0301}a", 0);
+        assert_eq!(out, "");
+        assert_eq!(width, 0);
+
+        let (out, width) = truncate_to_width("\u{1F1FA}\u{1F1F8}x", 1);
+        assert_eq!(out, "");
+        assert_eq!(width, 0);
+
+        let (out, width) = truncate_to_width("\u{1F1FA}\u{1F1F8}\u{1F1FA}\u{1F1F8}", 3);
+        assert_eq!(out, "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(width, 2);
+        assert_eq!(Span::raw(&out).width(), 2);
+
         // Helper to render tab bar and return cell symbols + hitboxes.
         let render_cells = |state: &EditorState, area: Rect| -> (Vec<String>, Vec<TabHitbox>) {
             let mut terminal =
@@ -767,7 +787,35 @@ mod tests {
             &cells_10[1..9]
         );
 
-        // 4. Narrow widths 0, 1, 2, 3 with both VS16 emoji and NFD combining-mark active filenames.
+        // 4. Real render_tab_bar with regional indicator flag active filename + second buffer.
+        let mut flag_state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let flag_name = format!("{}.md", "\u{1F1FA}\u{1F1F8}".repeat(6));
+        flag_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(flag_name));
+        flag_state.buffers.new_buffer();
+        flag_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from("next.md"));
+        assert!(flag_state.buffers.switch_to(0));
+
+        let (flag_cells_11, flag_hb_11) = render_cells(&flag_state, Rect::new(0, 0, 11, 1));
+        assert_eq!(flag_cells_11[10], "›");
+        assert_eq!(flag_cells_11[9], " ");
+        assert_eq!(
+            flag_hb_11,
+            vec![TabHitbox {
+                rect: Rect::new(0, 0, 9, 1),
+                buffer_index: 0,
+            }]
+        );
+        assert!(
+            flag_cells_11[0..10]
+                .iter()
+                .all(|sym| sym != "\u{1F1FA}" && sym != "\u{1F1F8}"),
+            "found isolated half-flag in cells 0..10: {:?}",
+            &flag_cells_11[0..10]
+        );
+
+        // 5. Narrow widths 0, 1, 2, 3 with both VS16 emoji and NFD combining-mark active filenames.
         for state in [&emoji_state, &nfd_state] {
             for width in [0u16, 1u16, 2u16, 3u16] {
                 let (cells, hitboxes) = render_cells(state, Rect::new(0, 0, width, 1));
@@ -785,6 +833,108 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn status_bar_measures_and_truncates_wide_and_grapheme_text() {
+        let render_status_cells = |state: &EditorState, area: Rect| -> Vec<String> {
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.right().max(1), area.bottom().max(1)))
+                    .expect("status bar test terminal");
+            terminal
+                .draw(|frame| {
+                    render_status_bar(frame, area, state);
+                })
+                .expect("draw status bar");
+            let buf = terminal.backend().buffer();
+            (area.x..area.right())
+                .map(|x| buf[(x, area.y)].symbol().to_string())
+                .collect()
+        };
+
+        let expected_right = "Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ crt_amber ";
+
+        // 1. Full-fit wide CJK + emoji status bar.
+        let mut cjk_state = EditorState::new(AppConfig::default()).expect("default editor state");
+        cjk_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from("日本語.md"));
+        cjk_state.status_message = Some("保存🔥".to_string());
+        let cjk_cells = render_status_cells(&cjk_state, Rect::new(0, 0, 68, 1));
+        assert_eq!(cjk_cells[21..68].concat(), expected_right);
+        for expected in ["日", "本", "語", "保", "存", "🔥"] {
+            assert!(
+                cjk_cells[0..21].iter().any(|sym| sym == expected),
+                "expected {expected:?} in cells 0..21, got {:?}",
+                &cjk_cells[0..21]
+            );
+        }
+
+        // 2. Left-truncation with VS16 emoji + regional indicator flags.
+        let mut emoji_flag_state =
+            EditorState::new(AppConfig::default()).expect("default editor state");
+        let emoji_flag_name = format!("{}.md", "\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}".repeat(4));
+        emoji_flag_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(
+                emoji_flag_name,
+            ));
+        emoji_flag_state.status_message = None;
+        let emoji_flag_cells = render_status_cells(&emoji_flag_state, Rect::new(0, 0, 56, 1));
+        assert_eq!(emoji_flag_cells[9..56].concat(), expected_right);
+        assert!(
+            emoji_flag_cells[0..9]
+                .iter()
+                .any(|sym| sym == "\u{2764}\u{FE0F}"),
+            "expected VS16 heart in cells 0..9, got {:?}",
+            &emoji_flag_cells[0..9]
+        );
+        assert!(
+            emoji_flag_cells[0..9]
+                .iter()
+                .any(|sym| sym == "\u{1F1FA}\u{1F1F8}"),
+            "expected flag in cells 0..9, got {:?}",
+            &emoji_flag_cells[0..9]
+        );
+        for forbidden in ["\u{1F1FA}", "\u{1F1F8}", "\u{2764}", "\u{FE0F}"] {
+            assert!(
+                emoji_flag_cells.iter().all(|sym| sym != forbidden),
+                "found split grapheme {forbidden:?} in cells: {emoji_flag_cells:?}"
+            );
+        }
+
+        // 3. Left-truncation with NFD combining marks.
+        let mut nfd_state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let nfd_name = format!("{}.md", "e\u{0301}".repeat(10));
+        nfd_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(nfd_name));
+        nfd_state.status_message = None;
+        let nfd_cells = render_status_cells(&nfd_state, Rect::new(0, 0, 54, 1));
+        assert_eq!(nfd_cells[7..54].concat(), expected_right);
+        assert!(
+            nfd_cells[0..7].iter().any(|sym| sym == "e\u{0301}"),
+            "expected 'e\\u{{0301}}' in cells 0..7, got {:?}",
+            &nfd_cells[0..7]
+        );
+        assert!(
+            nfd_cells.iter().all(|sym| sym != "\u{0301}"),
+            "found orphaned combining mark in cells: {nfd_cells:?}"
+        );
+
+        // 4. Narrow right-truncation and ultra-narrow widths.
+        let mut narrow_state =
+            EditorState::new(AppConfig::default()).expect("default editor state");
+        narrow_state.theme.name = "\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}テーマ".to_string();
+        for width in [38u16, 40u16] {
+            let narrow_cells = render_status_cells(&narrow_state, Rect::new(0, 0, width, 1));
+            for forbidden in ["\u{1F1FA}", "\u{1F1F8}", "\u{2764}", "\u{FE0F}"] {
+                assert!(
+                    narrow_cells.iter().all(|sym| sym != forbidden),
+                    "found split grapheme {forbidden:?} at width {width}: {narrow_cells:?}"
+                );
+            }
+        }
+        for width in [0u16, 1u16, 2u16, 3u16] {
+            let _ = render_status_cells(&narrow_state, Rect::new(0, 0, width, 1));
         }
     }
 }
