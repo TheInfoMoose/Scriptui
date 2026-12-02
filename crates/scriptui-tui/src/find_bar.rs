@@ -4,12 +4,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::Frame;
-use scriptui_core::{
-    char_display_width, Action, EditorState, OverlayMode, ScriptuiError, ScriptuiResult,
-};
+use scriptui_core::{Action, EditorState, OverlayMode, ScriptuiError, ScriptuiResult};
 
 use crate::chrome::sanitize_control_chars;
 use crate::layout_tree::rgb_to_color;
+use crate::modals::visible_input_spans;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FindFocus {
@@ -31,110 +30,6 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
     s.char_indices()
         .nth(char_idx)
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
-}
-
-fn visible_input_spans(
-    sanitized: &str,
-    cursor: Option<usize>,
-    max_cols: usize,
-    focused: bool,
-    text_style: Style,
-    cursor_style: Style,
-) -> Vec<Span<'static>> {
-    if max_cols == 0 {
-        return Vec::new();
-    }
-
-    let chars: Vec<char> = sanitized.chars().collect();
-    let widths: Vec<usize> = chars
-        .iter()
-        .map(|&ch| char_display_width(ch, 0, 1))
-        .collect();
-    let len = chars.len();
-    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
-
-    if focused && cursor_pos == len {
-        let text_budget = max_cols - 1;
-        let mut start = len;
-        if text_budget > 0 {
-            let mut used = 0usize;
-            while start > 0 {
-                let w = widths[start - 1];
-                if used.saturating_add(w) > text_budget {
-                    break;
-                }
-                start -= 1;
-                used = used.saturating_add(w);
-            }
-        }
-        let mut spans = Vec::new();
-        if start < len {
-            let before: String = chars[start..len].iter().collect();
-            spans.push(Span::styled(before, text_style));
-        }
-        spans.push(Span::styled(" ", cursor_style));
-        return spans;
-    }
-
-    if !focused && cursor_pos == len {
-        let mut start = len;
-        let mut used = 0usize;
-        while start > 0 {
-            let w = widths[start - 1];
-            if used.saturating_add(w) > max_cols {
-                break;
-            }
-            start -= 1;
-            used = used.saturating_add(w);
-        }
-        if start < len {
-            let slice: String = chars[start..len].iter().collect();
-            return vec![Span::styled(slice, text_style)];
-        }
-        return Vec::new();
-    }
-
-    if widths[cursor_pos] > max_cols {
-        return Vec::new();
-    }
-
-    let mut start = cursor_pos;
-    let mut end = cursor_pos + 1;
-    let mut used = widths[cursor_pos];
-
-    while start > 0 {
-        let w = widths[start - 1];
-        if used.saturating_add(w) > max_cols {
-            break;
-        }
-        start -= 1;
-        used = used.saturating_add(w);
-    }
-    while end < len {
-        let w = widths[end];
-        if used.saturating_add(w) > max_cols {
-            break;
-        }
-        used = used.saturating_add(w);
-        end += 1;
-    }
-
-    if !focused {
-        let slice: String = chars[start..end].iter().collect();
-        return vec![Span::styled(slice, text_style)];
-    }
-
-    let mut spans = Vec::new();
-    if start < cursor_pos {
-        let before: String = chars[start..cursor_pos].iter().collect();
-        spans.push(Span::styled(before, text_style));
-    }
-    spans.push(Span::styled(chars[cursor_pos].to_string(), cursor_style));
-    if cursor_pos + 1 < end {
-        let after: String = chars[cursor_pos + 1..end].iter().collect();
-        spans.push(Span::styled(after, text_style));
-    }
-    spans
 }
 
 fn available_input_width(total_width: usize, prefix_width: usize, suffix_width: usize) -> usize {
@@ -1120,6 +1015,83 @@ mod tests {
                 let backend = TestBackend::new(width.max(1), height.max(1));
                 let mut terminal = Terminal::new(backend).unwrap();
                 terminal
+                    .draw(|frame| {
+                        render_find_bar(frame, Rect::new(0, 0, width, height), &state, bar_state);
+                    })
+                    .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn find_bar_handles_combining_marks_and_vs16_emoji() {
+        let mut state = EditorState::new(AppConfig::default()).unwrap();
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+
+        // 1. 16 VS16 heart clusters + "Z" (33 display cols) in 70x2 Find overlay preserves badges
+        state.overlay = OverlayMode::Find;
+        state.find_replace.query.pattern = format!("{}Z", "\u{2764}\u{FE0F}".repeat(16));
+        let mut bar_state = FindBarState {
+            focus: FindFocus::Query,
+            query_cursor: None,
+            replacement_cursor: None,
+        };
+        let mut terminal = Terminal::new(TestBackend::new(70, 2)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 70, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row0: String = (0..70u16).map(|x| buf[(x, 0)].symbol()).collect();
+        assert!(row0.contains('Z'), "row0 missing 'Z': {row0:?}");
+        assert!(row0.contains("0/0"), "row0 missing '0/0': {row0:?}");
+        assert!(row0.contains("[Aa]"), "row0 missing '[Aa]': {row0:?}");
+        assert!(row0.contains("[W]"), "row0 missing '[W]': {row0:?}");
+        assert!(row0.contains("[.*]"), "row0 missing '[.*]': {row0:?}");
+        assert!(
+            row0.contains("[Alt+Enter: All]"),
+            "row0 missing '[Alt+Enter: All]': {row0:?}"
+        );
+        let z_x = (0..70u16)
+            .find(|&x| buf[(x, 0)].symbol() == "Z")
+            .expect("expected 'Z' cell on row 0");
+        let cursor_cell = &buf[(z_x + 1, 0)];
+        assert_eq!(cursor_cell.bg, cursor_bg);
+        assert_eq!(cursor_cell.fg, cursor_fg);
+
+        // 2. Replace overlay with NFD query focused highlights intact cluster on row 0 only
+        state.overlay = OverlayMode::Replace;
+        state.find_replace.query.pattern = "e\u{0301}x".to_string();
+        state.find_replace.replacement = "rep".to_string();
+        bar_state.focus = FindFocus::Query;
+        bar_state.query_cursor = Some(1);
+        bar_state.replacement_cursor = Some(0);
+        terminal
+            .draw(|frame| {
+                render_find_bar(frame, Rect::new(0, 0, 70, 2), &state, bar_state);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let cluster_x = (0..70u16)
+            .find(|&x| buf[(x, 0)].symbol() == "e\u{0301}")
+            .expect("expected combining cluster 'e\\u{0301}' on row 0");
+        assert_eq!(buf[(cluster_x, 0)].bg, cursor_bg);
+        assert_eq!(buf[(cluster_x, 0)].fg, cursor_fg);
+        assert!(
+            (0..70u16).all(|x| buf[(x, 1)].bg != cursor_bg),
+            "unfocused replacement row should have no cursor_bg"
+        );
+
+        // 3. Narrow and zero-sized renders with combining marks and VS16 emoji never panic
+        for sample in ["e\u{0301}x", "\u{2764}\u{FE0F}"] {
+            state.find_replace.query.pattern = sample.to_string();
+            state.find_replace.replacement = sample.to_string();
+            for (width, height) in [(0, 0), (1, 1), (8, 2)] {
+                let mut narrow =
+                    Terminal::new(TestBackend::new(width.max(1), height.max(1))).unwrap();
+                narrow
                     .draw(|frame| {
                         render_find_bar(frame, Rect::new(0, 0, width, height), &state, bar_state);
                     })

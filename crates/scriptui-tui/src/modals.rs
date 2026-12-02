@@ -241,60 +241,102 @@ fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
         .map_or(s.len(), |(byte_idx, _)| byte_idx)
 }
 
-fn char_display_width(ch: char) -> usize {
-    let mut buf = [0u8; 4];
-    let ch_str: &str = ch.encode_utf8(&mut buf);
-    Span::raw(ch_str).width()
+struct GraphemeCluster<'a> {
+    symbol: &'a str,
+    char_start: usize,
+    char_end: usize,
+    width: usize,
 }
 
 pub(crate) fn visible_input_spans(
     sanitized: &str,
     cursor: Option<usize>,
     max_cols: usize,
-    base_style: Style,
+    focused: bool,
+    text_style: Style,
     cursor_style: Style,
 ) -> Vec<Span<'static>> {
     if max_cols == 0 {
         return Vec::new();
     }
 
-    let chars: Vec<char> = sanitized.chars().collect();
-    let widths: Vec<usize> = chars.iter().map(|&ch| char_display_width(ch)).collect();
-    let len = chars.len();
-    let cursor_pos = cursor.map_or(len, |idx| idx.min(len));
+    let raw_span = Span::raw(sanitized);
+    let mut clusters = Vec::new();
+    let mut char_len = 0usize;
+    for grapheme in raw_span.styled_graphemes(Style::default()) {
+        let char_count = grapheme.symbol.chars().count();
+        let char_start = char_len;
+        let char_end = char_len + char_count;
+        let width = Span::raw(grapheme.symbol).width();
+        clusters.push(GraphemeCluster {
+            symbol: grapheme.symbol,
+            char_start,
+            char_end,
+            width,
+        });
+        char_len = char_end;
+    }
 
-    if cursor_pos == len {
-        let text_budget = max_cols - 1;
-        let mut start = len;
+    let cursor_pos = cursor.map_or(char_len, |idx| idx.min(char_len));
+
+    if cursor_pos == char_len {
+        if focused {
+            let text_budget = max_cols - 1;
+            let mut start = clusters.len();
+            let mut used = 0usize;
+            while start > 0 {
+                let w = clusters[start - 1].width;
+                if used.saturating_add(w) > text_budget {
+                    break;
+                }
+                start -= 1;
+                used = used.saturating_add(w);
+            }
+
+            let mut spans = Vec::with_capacity(2);
+            if start < clusters.len() {
+                let prefix: String = clusters[start..].iter().map(|c| c.symbol).collect();
+                spans.push(Span::styled(prefix, text_style));
+            }
+            spans.push(Span::styled(" ", cursor_style));
+            return spans;
+        }
+
+        let mut start = clusters.len();
         let mut used = 0usize;
         while start > 0 {
-            let w = widths[start - 1];
-            if used.saturating_add(w) > text_budget {
+            let w = clusters[start - 1].width;
+            if used.saturating_add(w) > max_cols {
                 break;
             }
             start -= 1;
             used = used.saturating_add(w);
         }
-
-        let mut spans = Vec::with_capacity(2);
-        if start < len {
-            let prefix: String = chars[start..len].iter().collect();
-            spans.push(Span::styled(prefix, base_style));
+        if start < clusters.len() {
+            let slice: String = clusters[start..].iter().map(|c| c.symbol).collect();
+            return vec![Span::styled(slice, text_style)];
         }
-        spans.push(Span::styled(" ", cursor_style));
-        return spans;
-    }
-
-    if widths[cursor_pos] > max_cols {
         return Vec::new();
     }
 
-    let mut start = cursor_pos;
-    let mut end = cursor_pos + 1;
-    let mut used = widths[cursor_pos];
+    let Some(cursor_cluster) = clusters
+        .iter()
+        .position(|c| cursor_pos >= c.char_start && cursor_pos < c.char_end)
+    else {
+        return Vec::new();
+    };
+
+    let cursor_width = clusters[cursor_cluster].width;
+    if cursor_width > max_cols {
+        return Vec::new();
+    }
+
+    let mut start = cursor_cluster;
+    let mut end = cursor_cluster + 1;
+    let mut used = cursor_width;
 
     while start > 0 {
-        let w = widths[start - 1];
+        let w = clusters[start - 1].width;
         if used.saturating_add(w) > max_cols {
             break;
         }
@@ -302,8 +344,8 @@ pub(crate) fn visible_input_spans(
         used = used.saturating_add(w);
     }
 
-    while end < len {
-        let w = widths[end];
+    while end < clusters.len() {
+        let w = clusters[end].width;
         if used.saturating_add(w) > max_cols {
             break;
         }
@@ -311,15 +353,29 @@ pub(crate) fn visible_input_spans(
         used = used.saturating_add(w);
     }
 
-    let mut spans = Vec::with_capacity(3);
-    if start < cursor_pos {
-        let prefix: String = chars[start..cursor_pos].iter().collect();
-        spans.push(Span::styled(prefix, base_style));
+    if !focused {
+        let slice: String = clusters[start..end].iter().map(|c| c.symbol).collect();
+        return vec![Span::styled(slice, text_style)];
     }
-    spans.push(Span::styled(chars[cursor_pos].to_string(), cursor_style));
-    if cursor_pos + 1 < end {
-        let suffix: String = chars[cursor_pos + 1..end].iter().collect();
-        spans.push(Span::styled(suffix, base_style));
+
+    let mut spans = Vec::with_capacity(3);
+    if start < cursor_cluster {
+        let prefix: String = clusters[start..cursor_cluster]
+            .iter()
+            .map(|c| c.symbol)
+            .collect();
+        spans.push(Span::styled(prefix, text_style));
+    }
+    spans.push(Span::styled(
+        clusters[cursor_cluster].symbol.to_string(),
+        cursor_style,
+    ));
+    if cursor_cluster + 1 < end {
+        let suffix: String = clusters[cursor_cluster + 1..end]
+            .iter()
+            .map(|c| c.symbol)
+            .collect();
+        spans.push(Span::styled(suffix, text_style));
     }
     spans
 }
@@ -365,6 +421,7 @@ pub fn render_file_prompt(frame: &mut Frame, area: Rect, state: &EditorState) {
         &sanitized_input,
         state.file_prompt_cursor,
         usize::from(inner.width),
+        true,
         base_style,
         cursor_style,
     );
@@ -888,6 +945,101 @@ mod tests {
                         render_file_prompt(frame, Rect::new(0, 0, width, height), &state);
                     })
                     .expect("render narrow CJK file prompt");
+            }
+        }
+    }
+
+    #[test]
+    fn visible_input_spans_handles_combining_marks_and_vs16_emoji() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        state.overlay = OverlayMode::OpenFilePrompt;
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+        let surface_bg = rgb_to_color(state.theme.palette.surface);
+        let base_style = Style::default()
+            .fg(rgb_to_color(state.theme.palette.foreground))
+            .bg(surface_bg);
+        let cursor_style = Style::default().fg(cursor_fg).bg(cursor_bg);
+        let inner_y = 2u16;
+
+        // 1. NFD combining mark stays intact under cursor for both Some(0) and Some(1)
+        state.file_prompt_input = "e\u{0301}x".to_string();
+        let mut terminal = Terminal::new(TestBackend::new(20, 5)).expect("20x5 terminal");
+        for cursor in [Some(0), Some(1)] {
+            state.file_prompt_cursor = cursor;
+            terminal
+                .draw(|frame| {
+                    render_file_prompt(frame, Rect::new(0, 0, 20, 5), &state);
+                })
+                .expect("render NFD file prompt");
+            let buf = terminal.backend().buffer();
+            let cluster_x = (1u16..19u16)
+                .find(|&x| buf[(x, inner_y)].symbol() == "e\u{0301}")
+                .expect("expected combining cluster 'e\\u{0301}' inside inner row");
+            assert_eq!(buf[(cluster_x, inner_y)].bg, cursor_bg);
+            assert_eq!(buf[(cluster_x, inner_y)].fg, cursor_fg);
+            assert_eq!(buf[(cluster_x + 1, inner_y)].symbol(), "x");
+            assert_eq!(buf[(cluster_x + 1, inner_y)].bg, surface_bg);
+        }
+
+        // 2. 10 VS16 heart clusters + "Z" (21 display cols) scrolls without clipping border
+        state.file_prompt_input = format!("{}Z", "\u{2764}\u{FE0F}".repeat(10));
+        state.file_prompt_cursor = None;
+        terminal
+            .draw(|frame| {
+                render_file_prompt(frame, Rect::new(0, 0, 20, 5), &state);
+            })
+            .expect("render VS16 heart file prompt");
+        let buf = terminal.backend().buffer();
+        let z_x = (1u16..19u16)
+            .find(|&x| buf[(x, inner_y)].symbol() == "Z")
+            .expect("expected 'Z' inside inner row");
+        let cursor_x = z_x + 1;
+        assert!(
+            cursor_x < 19,
+            "expected trailing cursor cell inside inner width, got x={cursor_x}"
+        );
+        assert_eq!(buf[(cursor_x, inner_y)].bg, cursor_bg);
+        assert_eq!(buf[(cursor_x, inner_y)].fg, cursor_fg);
+        assert_eq!(buf[(19, inner_y)].symbol(), "│");
+
+        // 3. Direct helper calls never orphan combining marks during narrow clipping
+        let unfocused = visible_input_spans("a\u{0301}b", None, 1, false, base_style, cursor_style);
+        let unfocused_text: String = unfocused.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            unfocused_text.contains('b'),
+            "expected 'b' in unfocused spans: {unfocused_text:?}"
+        );
+        assert!(
+            !unfocused_text.contains('\u{0301}'),
+            "unexpected orphaned combining mark in unfocused spans: {unfocused_text:?}"
+        );
+
+        let focused = visible_input_spans("a\u{0301}b", None, 2, true, base_style, cursor_style);
+        let focused_text: String = focused.iter().map(|s| s.content.as_ref()).collect();
+        assert!(
+            focused_text.contains('b'),
+            "expected 'b' in focused spans: {focused_text:?}"
+        );
+        assert!(
+            !focused_text.contains('\u{0301}'),
+            "unexpected orphaned combining mark in focused spans: {focused_text:?}"
+        );
+
+        // 4. Narrow and zero-sized renders never panic
+        for sample in ["e\u{0301}x", "\u{2764}\u{FE0F}"] {
+            state.file_prompt_input = sample.to_string();
+            for cursor in [None, Some(0), Some(1)] {
+                state.file_prompt_cursor = cursor;
+                for (width, height) in [(0u16, 0u16), (1u16, 1u16), (3u16, 3u16)] {
+                    let mut narrow = Terminal::new(TestBackend::new(width.max(1), height.max(1)))
+                        .expect("narrow terminal");
+                    narrow
+                        .draw(|frame| {
+                            render_file_prompt(frame, Rect::new(0, 0, width, height), &state);
+                        })
+                        .expect("render narrow grapheme file prompt");
+                }
             }
         }
     }

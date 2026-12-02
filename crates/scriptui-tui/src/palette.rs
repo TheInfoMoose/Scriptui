@@ -266,6 +266,7 @@ pub fn render_command_palette(
         &sanitized_query,
         state.palette.query_cursor,
         usize::from(inner.width.saturating_sub(2)),
+        true,
         base_style,
         cursor_style,
     );
@@ -885,5 +886,52 @@ mod tests {
                     .expect("render narrow CJK palette");
             }
         }
+    }
+
+    #[test]
+    fn palette_handles_combining_marks_and_vs16_emoji() {
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let entries = build_palette_entries(&[]);
+        state.overlay = OverlayMode::CommandPalette;
+        let cursor_fg = rgb_to_color(state.theme.palette.cursor_fg);
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+        let prompt_y = 1u16;
+
+        // 1. NFD combining mark stays intact under cursor
+        state.palette.query = "e\u{0301}x".to_string();
+        state.palette.query_cursor = Some(1);
+        let mut terminal = Terminal::new(TestBackend::new(20, 6)).expect("20x6 terminal");
+        terminal
+            .draw(|frame| {
+                render_command_palette(frame, Rect::new(0, 0, 20, 6), &state, &entries);
+            })
+            .expect("render NFD palette");
+        let buf = terminal.backend().buffer();
+        let cluster_x = (3u16..19u16)
+            .find(|&x| buf[(x, prompt_y)].symbol() == "e\u{0301}")
+            .expect("expected combining cluster 'e\\u{0301}' on palette prompt row");
+        assert_eq!(buf[(cluster_x, prompt_y)].bg, cursor_bg);
+        assert_eq!(buf[(cluster_x, prompt_y)].fg, cursor_fg);
+
+        // 2. 10 VS16 heart clusters + "Z" scrolls without clipping right border
+        state.palette.query = format!("{}Z", "\u{2764}\u{FE0F}".repeat(10));
+        state.palette.query_cursor = None;
+        terminal
+            .draw(|frame| {
+                render_command_palette(frame, Rect::new(0, 0, 20, 6), &state, &entries);
+            })
+            .expect("render VS16 heart palette");
+        let buf = terminal.backend().buffer();
+        let z_x = (3u16..19u16)
+            .find(|&x| buf[(x, prompt_y)].symbol() == "Z")
+            .expect("expected 'Z' on palette prompt row");
+        let cursor_x = z_x + 1;
+        assert!(
+            cursor_x < 19,
+            "expected trailing cursor cell inside palette prompt row, got x={cursor_x}"
+        );
+        assert_eq!(buf[(cursor_x, prompt_y)].bg, cursor_bg);
+        assert_eq!(buf[(cursor_x, prompt_y)].fg, cursor_fg);
+        assert_eq!(buf[(19, prompt_y)].symbol(), "│");
     }
 }
