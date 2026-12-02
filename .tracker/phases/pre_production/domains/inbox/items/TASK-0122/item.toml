@@ -4,17 +4,22 @@ schema_version = 2
 id = "TASK-0122"
 type = "task"
 title = "preview"
-status = "open"
+status = "closed"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-02T12:13:53Z"
-updated_at = "2026-12-02T12:13:53Z"
+updated_at = "2026-12-02T12:26:56Z"
 source_ref = "STEP 26B"
 
 [effort]
-logged_time_minutes = 0
+logged_time_minutes = 3
 iteration_count = 1
+last_timer_session = "TASK-0122@2026-12-02T12:23:00Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-02"
+commit = "9a5fc52"
+summary = "STEP 26B: Measure Preview Wrapping & Table Truncation by Unicode Grapheme Clusters (`BUG-0060`) (phased check PASS)"
