@@ -45,17 +45,19 @@ fn indicator_flags(avail_width: usize, has_left: bool, has_right: bool) -> (bool
 }
 
 fn truncate_to_width(text: &str, max_width: usize) -> (String, usize) {
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+
     let mut out = String::new();
     let mut width = 0usize;
-    let mut buf = [0u8; 4];
-    for ch in text.chars() {
-        let ch_str: &str = ch.encode_utf8(&mut buf);
-        let ch_width = Span::raw(ch_str).width();
-        if width.saturating_add(ch_width) > max_width {
+    for grapheme in Span::raw(text).styled_graphemes(Style::default()) {
+        let cluster_width = Span::raw(grapheme.symbol).width();
+        if width.saturating_add(cluster_width) > max_width {
             break;
         }
-        out.push(ch);
-        width = width.saturating_add(ch_width);
+        out.push_str(grapheme.symbol);
+        width = width.saturating_add(cluster_width);
     }
     (out, width)
 }
@@ -660,6 +662,129 @@ mod tests {
                 "expected active hitbox at width {width}, got {hb_narrow:?}"
             );
             assert_valid_hitboxes(&hb_narrow, narrow, &row_narrow);
+        }
+    }
+
+    #[test]
+    fn tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width() {
+        // 1. Direct truncate_to_width checks.
+        let (out, width) =
+            truncate_to_width(" \u{2764}\u{FE0F}\u{2764}\u{FE0F}\u{2764}\u{FE0F} ", 5);
+        assert_eq!(out, " \u{2764}\u{FE0F}\u{2764}\u{FE0F}");
+        assert_eq!(width, 5);
+        assert_eq!(Span::raw(&out).width(), 5);
+
+        let (out, width) = truncate_to_width(" \u{2764}\u{FE0F}\u{2764}\u{FE0F} ", 4);
+        assert_eq!(out, " \u{2764}\u{FE0F}");
+        assert_eq!(width, 3);
+        assert_eq!(Span::raw(&out).width(), 3);
+
+        let (out, width) = truncate_to_width("\u{2764}\u{FE0F}a", 1);
+        assert_eq!(out, "");
+        assert_eq!(width, 0);
+
+        let (out, width) = truncate_to_width("\u{2764}\u{FE0F}a", 0);
+        assert_eq!(out, "");
+        assert_eq!(width, 0);
+
+        let (out, width) = truncate_to_width("e\u{0301}e\u{0301}x", 2);
+        assert_eq!(out, "e\u{0301}e\u{0301}");
+        assert_eq!(width, 2);
+        assert_eq!(Span::raw(&out).width(), 2);
+
+        // Helper to render tab bar and return cell symbols + hitboxes.
+        let render_cells = |state: &EditorState, area: Rect| -> (Vec<String>, Vec<TabHitbox>) {
+            let mut terminal =
+                Terminal::new(TestBackend::new(area.right().max(1), area.bottom().max(1)))
+                    .expect("tab bar test terminal");
+            let mut hitboxes = Vec::new();
+            terminal
+                .draw(|frame| {
+                    hitboxes = render_tab_bar(frame, area, state);
+                })
+                .expect("draw tab bar");
+            let buf = terminal.backend().buffer();
+            let cells = (area.x..area.right())
+                .map(|x| buf[(x, area.y)].symbol().to_string())
+                .collect();
+            (cells, hitboxes)
+        };
+
+        // 2. Real render_tab_bar with VS16 emoji active filename + second buffer.
+        let mut emoji_state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let emoji_name = format!("{}.md", "\u{2764}\u{FE0F}".repeat(6));
+        emoji_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(emoji_name));
+        emoji_state.buffers.new_buffer();
+        emoji_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from("next.md"));
+        assert!(emoji_state.buffers.switch_to(0));
+
+        let (cells_12, hb_12) = render_cells(&emoji_state, Rect::new(0, 0, 12, 1));
+        assert_eq!(cells_12[11], "›");
+        assert_eq!(
+            hb_12,
+            vec![TabHitbox {
+                rect: Rect::new(0, 0, 11, 1),
+                buffer_index: 0,
+            }]
+        );
+
+        let (cells_11, hb_11) = render_cells(&emoji_state, Rect::new(0, 0, 11, 1));
+        assert_eq!(cells_11[9], " ");
+        assert_eq!(cells_11[10], "›");
+        assert_eq!(
+            hb_11,
+            vec![TabHitbox {
+                rect: Rect::new(0, 0, 9, 1),
+                buffer_index: 0,
+            }]
+        );
+
+        // 3. Real render_tab_bar with NFD combining-mark active filename + second buffer.
+        let mut nfd_state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let nfd_name = format!("{}.md", "e\u{0301}".repeat(8));
+        nfd_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from(nfd_name));
+        nfd_state.buffers.new_buffer();
+        nfd_state.buffers.active_mut().document =
+            scriptui_core::DocumentBuffer::empty_with_path(std::path::PathBuf::from("b.md"));
+        assert!(nfd_state.buffers.switch_to(0));
+
+        let (cells_10, hb_10) = render_cells(&nfd_state, Rect::new(0, 0, 10, 1));
+        assert_eq!(cells_10[9], "›");
+        assert_eq!(hb_10.len(), 1);
+        assert_eq!(hb_10[0].buffer_index, 0);
+        assert!(hb_10[0].rect.x == 0 && hb_10[0].rect.right() <= 9);
+        assert!(
+            cells_10[1..9].iter().any(|sym| sym == "e\u{0301}"),
+            "expected 'e\\u{{0301}}' in cells 1..9, got {:?}",
+            &cells_10[1..9]
+        );
+        assert!(
+            cells_10[1..9].iter().all(|sym| sym != "\u{0301}"),
+            "found orphaned combining mark in cells 1..9: {:?}",
+            &cells_10[1..9]
+        );
+
+        // 4. Narrow widths 0, 1, 2, 3 with both VS16 emoji and NFD combining-mark active filenames.
+        for state in [&emoji_state, &nfd_state] {
+            for width in [0u16, 1u16, 2u16, 3u16] {
+                let (cells, hitboxes) = render_cells(state, Rect::new(0, 0, width, 1));
+                if width >= 2 {
+                    assert_eq!(
+                        cells[(width - 1) as usize],
+                        "›",
+                        "expected right overflow indicator at width {width}, got {cells:?}"
+                    );
+                    for hb in &hitboxes {
+                        assert!(
+                            hb.rect.right() < width,
+                            "hitbox {hb:?} overlaps overflow indicator at width {width}"
+                        );
+                    }
+                }
+            }
         }
     }
 }
