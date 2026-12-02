@@ -19,6 +19,23 @@ pub fn centered_rect(area: Rect, max_width: u16, max_height: u16) -> Rect {
     Rect::new(x, y, width, height)
 }
 
+fn modal_desired_width<I, S>(title: &str, lines: I, min_width: u16) -> u16
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let max_width = lines
+        .into_iter()
+        .map(|line| Span::raw(line.as_ref()).width())
+        .max()
+        .unwrap_or(0)
+        .max(Span::raw(title).width());
+    u16::try_from(max_width)
+        .unwrap_or(u16::MAX)
+        .saturating_add(4)
+        .max(min_width)
+}
+
 pub fn render_spell_quick_fix(frame: &mut Frame, area: Rect, state: &EditorState) {
     if area.width == 0 || area.height == 0 {
         return;
@@ -38,16 +55,7 @@ pub fn render_spell_quick_fix(frame: &mut Frame, area: Rect, state: &EditorState
     items.push(format!("Add '{word}' to Personal Dictionary"));
     items.push(format!("Ignore '{word}' (Session)"));
 
-    let max_item_len = items
-        .iter()
-        .map(|item| item.chars().count())
-        .max()
-        .unwrap_or(0)
-        .max(title.chars().count());
-    let desired_width = u16::try_from(max_item_len)
-        .unwrap_or(u16::MAX)
-        .saturating_add(4)
-        .max(40);
+    let desired_width = modal_desired_width(&title, &items, 40);
     let desired_height = u16::try_from(items.len())
         .unwrap_or(u16::MAX)
         .saturating_add(2);
@@ -171,9 +179,7 @@ pub fn render_confirm_modal(frame: &mut Frame, area: Rect, state: &EditorState) 
         _ => return,
     };
 
-    let desired_width = u16::try_from(body.chars().count().max(title.chars().count()))
-        .unwrap_or(u16::MAX)
-        .saturating_add(4);
+    let desired_width = modal_desired_width(title, [body], 0);
     let modal_area = centered_rect(area, desired_width, 3);
     frame.render_widget(Clear, modal_area);
 
@@ -1040,6 +1046,182 @@ mod tests {
                         })
                         .expect("render narrow grapheme file prompt");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn spell_popup_and_confirm_modal_size_by_unicode_display_width() {
+        // 1. Direct modal_desired_width checks
+        let wide_cjk_line = "日".repeat(25);
+        assert_eq!(
+            modal_desired_width(" Spellcheck: test ", [wide_cjk_line.as_str()], 40),
+            54
+        );
+
+        let wide_emoji_title = format!("{} ", " 🔥".repeat(12));
+        assert_eq!(modal_desired_width(&wide_emoji_title, ["ok"], 0), 41);
+
+        let nfd_combining_line = "e\u{0301}".repeat(30);
+        assert_eq!(
+            modal_desired_width(" T ", [nfd_combining_line.as_str()], 0),
+            34
+        );
+
+        let find_modal_bounds = |buf: &ratatui::buffer::Buffer,
+                                 width: u16,
+                                 height: u16|
+         -> (u16, u16, u16, u16) {
+            let top_y = (0..height)
+                .find(|&y| {
+                    (0..width).any(|x| buf[(x, y)].symbol() == "┌")
+                        && (0..width).any(|x| buf[(x, y)].symbol() == "┐")
+                })
+                .expect("expected modal top border row with '┌' and '┐'");
+            let left_x = (0..width)
+                .find(|&x| buf[(x, top_y)].symbol() == "┌")
+                .expect("expected '┌'");
+            let right_x = (0..width)
+                .rfind(|&x| buf[(x, top_y)].symbol() == "┐")
+                .expect("expected '┐'");
+            let bottom_y = (top_y..height)
+                .find(|&y| buf[(left_x, y)].symbol() == "└" && buf[(right_x, y)].symbol() == "┘")
+                .expect("expected modal bottom border row with '└' and '┘'");
+            (left_x, right_x, top_y, bottom_y)
+        };
+
+        let inner_row_text =
+            |buf: &ratatui::buffer::Buffer, left_x: u16, right_x: u16, y: u16| -> String {
+                assert_eq!(buf[(left_x, y)].symbol(), "│");
+                assert_eq!(buf[(right_x, y)].symbol(), "│");
+                let mut text = String::new();
+                let mut x = left_x + 1;
+                while x < right_x {
+                    let sym = buf[(x, y)].symbol();
+                    let cell_width = Span::raw(sym).width().max(1);
+                    text.push_str(sym);
+                    x = x.saturating_add(u16::try_from(cell_width).unwrap_or(1));
+                }
+                text
+            };
+
+        // 2. Real render_spell_quick_fix via TestBackend (80x16)
+        let mut state = EditorState::new(AppConfig::default()).expect("default editor state");
+        let wide_word = "日本語テスト漢字単語文字列";
+        let wide_suggestion = "提案候補".repeat(7);
+        state.overlay = OverlayMode::SpellQuickFix;
+        state.spell_popup = Some(scriptui_core::SpellQuickFixState {
+            diagnostic: scriptui_core::SpellDiagnostic {
+                line: 0,
+                col_start: 0,
+                col_end: wide_word.chars().count(),
+                byte_start: 0,
+                byte_end: wide_word.len(),
+                word: wide_word.to_string(),
+            },
+            suggestions: vec![wide_suggestion.clone()],
+            selected_index: 0,
+        });
+
+        let mut spell_terminal =
+            Terminal::new(TestBackend::new(80, 16)).expect("spell test terminal");
+        spell_terminal
+            .draw(|frame| {
+                render_spell_quick_fix(frame, Rect::new(0, 0, 80, 16), &state);
+            })
+            .expect("render spell quick fix");
+        let spell_buf = spell_terminal.backend().buffer();
+        let (left_x, right_x, top_y, bottom_y) = find_modal_bounds(spell_buf, 80, 16);
+        assert_eq!(
+            right_x - left_x + 1,
+            60,
+            "expected spell popup modal width 60 (56 + 4)"
+        );
+        let inner_rows: Vec<String> = ((top_y + 1)..bottom_y)
+            .map(|y| inner_row_text(spell_buf, left_x, right_x, y))
+            .collect();
+        let expected_add_action = format!("Add '{wide_word}' to Personal Dictionary");
+        assert!(
+            inner_rows.iter().any(|row| row.contains(&wide_suggestion)),
+            "expected full wide suggestion in inner rows: {inner_rows:?}"
+        );
+        assert!(
+            inner_rows
+                .iter()
+                .any(|row| row.contains(&expected_add_action)),
+            "expected full add-to-dictionary action in inner rows: {inner_rows:?}"
+        );
+
+        // 3. Real render_confirm_modal via TestBackend (70x16)
+        let mut confirm_terminal =
+            Terminal::new(TestBackend::new(70, 16)).expect("confirm test terminal");
+        for (mode, expected_width, expected_body) in [
+            (
+                OverlayMode::ConfirmQuit,
+                50u16,
+                "Discard unsaved changes and quit? [Y]es / [N]o",
+            ),
+            (
+                OverlayMode::ConfirmCloseBuffer,
+                51u16,
+                "Discard unsaved changes and close? [Y]es / [N]o",
+            ),
+        ] {
+            state.overlay = mode;
+            confirm_terminal
+                .draw(|frame| {
+                    render_confirm_modal(frame, Rect::new(0, 0, 70, 16), &state);
+                })
+                .expect("render confirm modal");
+            let buf = confirm_terminal.backend().buffer();
+            let (c_left, c_right, c_top, c_bottom) = find_modal_bounds(buf, 70, 16);
+            assert_eq!(
+                c_right - c_left + 1,
+                expected_width,
+                "unexpected confirm modal width for {mode:?}"
+            );
+            let body_row = inner_row_text(buf, c_left, c_right, c_top + 1);
+            assert_eq!(c_bottom, c_top + 2);
+            assert!(
+                body_row.contains(expected_body),
+                "expected full confirm body '{expected_body}' in '{body_row}'"
+            );
+        }
+
+        // 4. Narrow and zero-sized renders never panic and clamp borders at (12, 5)
+        for (width, height) in [(0u16, 0u16), (1u16, 1u16), (3u16, 3u16), (12u16, 5u16)] {
+            state.overlay = OverlayMode::SpellQuickFix;
+            let mut narrow_spell =
+                Terminal::new(TestBackend::new(width.max(1), height.max(1))).expect("narrow spell");
+            narrow_spell
+                .draw(|frame| {
+                    render_spell_quick_fix(frame, Rect::new(0, 0, width, height), &state);
+                })
+                .expect("render narrow spell modal");
+            if (width, height) == (12, 5) {
+                let buf = narrow_spell.backend().buffer();
+                let (n_left, n_right, n_top, n_bottom) = find_modal_bounds(buf, width, height);
+                assert_eq!(buf[(n_left, n_top)].symbol(), "┌");
+                assert_eq!(buf[(n_right, n_top)].symbol(), "┐");
+                assert_eq!(buf[(n_left, n_bottom)].symbol(), "└");
+                assert_eq!(buf[(n_right, n_bottom)].symbol(), "┘");
+            }
+
+            state.overlay = OverlayMode::ConfirmQuit;
+            let mut narrow_confirm = Terminal::new(TestBackend::new(width.max(1), height.max(1)))
+                .expect("narrow confirm");
+            narrow_confirm
+                .draw(|frame| {
+                    render_confirm_modal(frame, Rect::new(0, 0, width, height), &state);
+                })
+                .expect("render narrow confirm modal");
+            if (width, height) == (12, 5) {
+                let buf = narrow_confirm.backend().buffer();
+                let (n_left, n_right, n_top, n_bottom) = find_modal_bounds(buf, width, height);
+                assert_eq!(buf[(n_left, n_top)].symbol(), "┌");
+                assert_eq!(buf[(n_right, n_top)].symbol(), "┐");
+                assert_eq!(buf[(n_left, n_bottom)].symbol(), "└");
+                assert_eq!(buf[(n_right, n_bottom)].symbol(), "┘");
             }
         }
     }
