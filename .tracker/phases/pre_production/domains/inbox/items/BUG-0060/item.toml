@@ -1,0 +1,17 @@
+[item]
+id = "BUG-0060"
+type = "bug"
+title = "Preview wrap_segments hard-break and truncate_segments measure per-char width instead of grapheme clusters"
+status = "pending"
+severity = "low"
+scope_ref = "inbox"
+created_at = "2026-12-02T11:54:18Z"
+updated_at = "2026-12-02T11:54:50Z"
+
+[effort]
+logged_time_minutes = 0
+iteration_count = 1
+
+[history]
+recurrence_count = 0
+previous_fixes = []
