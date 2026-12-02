@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 24):** Close the last remaining bug (`BUG-0056`: unify `visible_input_spans` with Unicode grapheme-cluster display-width windowing and cursor highlighting across File Prompt, Command Palette, and Find/Replace), fix the failing GitHub Actions CI and Release workflows (replace retired `macos-14` runner with `macos-15` and upgrade Node.js 20 actions to Node.js 24), and prepare `CHANGELOG.md` for the `v0.1.0` release cut.
+**Phase goal (Phase 25):** Resolve the two Phase 24 review follow-ups before tagging `v0.1.0`: upgrade `.github/workflows/release.yml` from `softprops/action-gh-release@v2` (Node 20) to `@v3` (Node 24) (`BUG-0057`) and upgrade tab bar `truncate_to_width` in `crates/scriptui-tui/src/chrome.rs` to measure whole Unicode grapheme clusters (`BUG-0058`).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,9 +28,8 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 24A** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs`, `crates/scriptui-tui/src/find_bar.rs` | — |
-| 2 | **STEP 24B** | `/goal` | ci | `.github/workflows/ci.yml`, `.github/workflows/release.yml` | — |
-| 3 | **STEP 24C** | `/goal` | docs | `CHANGELOG.md` | — |
+| 1 | **STEP 25A** | `/goal` | ci | `.github/workflows/release.yml` | — |
+| 2 | **STEP 25B** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
 
 ### Completed
 
@@ -128,6 +127,9 @@
 | **STEP 23A** | Done (`35bce17`) | `/goal` | tui | `crates/scriptui-tui/src/app.rs` |
 | **STEP 23B** | Done (`00358e2`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs` |
 | **STEP 23C** | Done (`eff4cc2`) | `/goal` | tui | `crates/scriptui-tui/src/find_bar.rs` |
+| **STEP 24A** | Done (`21bb98a`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs`, `crates/scriptui-tui/src/palette.rs`, `crates/scriptui-tui/src/find_bar.rs` |
+| **STEP 24B** | Done (`b4b24aa`) | `/goal` | ci | `.github/workflows/ci.yml`, `.github/workflows/release.yml` |
+| **STEP 24C** | Done (`6a24d26`) | `/goal` | docs | `CHANGELOG.md` |
 
 ### Future phases
 
@@ -3591,6 +3593,120 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE '^## \[Unreleased\]$' CHANGELOG.md && grep -qE '^## \[0\.1\.0\] - 2026-12-01$' CHANGELOG.md && grep -qE '^\[Unreleased\]: https://github\.com/TheInfoMoose/Scriptui/compare/v0\.1\.0\.\.\.HEAD$' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md && cargo build --release --locked && "${CARGO_TARGET_DIR:-target}/release/scriptui" --version | grep -qE '^scriptui 0\.1\.0$'
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 25 Step Blocks
+
+### STEP 25A: Upgrade Release Publish Action to `softprops/action-gh-release@v3` (`BUG-0057`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 25A: Upgrade `softprops/action-gh-release@v2` (Node 20) to `softprops/action-gh-release@v3` (Node 24) in `.github/workflows/release.yml` so tag-triggered `v*.*.*` release publication runs cleanly on GitHub-hosted runners (Advances: BUG-0057).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - .github/workflows/release.yml
+READ_ONLY_REFS:
+  - .github/workflows/release.yml:64-82 (publish job and Publish GitHub Release step)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not alter triggers, permissions, build matrix targets, packaging/checksum steps, `publish.if` tag gating, or `Publish GitHub Release` inputs (`generate_release_notes`, `files`).
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: The tag-triggered `publish` job in `.github/workflows/release.yml` runs exclusively on Node.js 24 actions (`actions/download-artifact@v8` and `softprops/action-gh-release@v3`) with no deprecated Node 20 action pins remaining.
+
+Contract & Behavior:
+  1. `.github/workflows/release.yml`:
+     - In `jobs.publish.steps`, replace `uses: softprops/action-gh-release@v2` with `uses: softprops/action-gh-release@v3`.
+     - Preserve the step name (`Publish GitHub Release`), `with.generate_release_notes: true`, and `with.files` (`dist/*.tar.gz` and `dist/*.tar.gz.sha256`).
+     - Keep all other jobs, steps, triggers (`push.tags: ["v*.*.*"]`, `workflow_dispatch`), permissions, `macos-15`/`ubuntu-latest` matrix entries, `actions/checkout@v7`, `actions/upload-artifact@v7`, and `actions/download-artifact@v8` unchanged.
+
+Must still work:
+  - `.github/workflows/release.yml` parses as valid YAML with unchanged `build` -> `publish` dependency graph, `workflow_dispatch` dry-run skip on `publish`, and tarball + `.sha256` artifact layout.
+  - Workspace formatting, clippy, and test suite pass unchanged.
+
+Drops: none
+
+Tests:
+  - Static YAML and structural verification via `python3` (`yaml.safe_load`) in `POST_GATE` asserting `jobs.publish.steps` uses `softprops/action-gh-release@v3` with `generate_release_notes: true` and both `dist/*.tar.gz` and `dist/*.tar.gz.sha256` in `files`, preserves `actions/download-artifact@v8`, `actions/checkout@v7`, `actions/upload-artifact@v7`, and `macos-15`, and contains zero `action-gh-release@v2` references.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && python3 -c "import yaml; rel=yaml.safe_load(open('.github/workflows/release.yml')); pub=rel['jobs']['publish']['steps']; gh=[s for s in pub if s.get('uses')=='softprops/action-gh-release@v3']; assert len(gh)==1 and gh[0]['with']['generate_release_notes'] is True and 'dist/*.tar.gz' in gh[0]['with']['files'] and 'dist/*.tar.gz.sha256' in gh[0]['with']['files']; assert any(s.get('uses')=='actions/download-artifact@v8' for s in pub); assert any(s.get('uses')=='actions/checkout@v7' for s in rel['jobs']['build']['steps']); assert any(s.get('uses')=='actions/upload-artifact@v7' for s in rel['jobs']['build']['steps']); assert any(m['os']=='macos-15' and m['target']=='aarch64-apple-darwin' for m in rel['jobs']['build']['strategy']['matrix']['include']); assert 'action-gh-release@v2' not in open('.github/workflows/release.yml').read()"
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 25B: Measure Tab Bar Truncation by Unicode Grapheme Clusters (`BUG-0058`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 25B: Update `truncate_to_width` in `crates/scriptui-tui/src/chrome.rs` to truncate and measure display width by whole Unicode grapheme clusters so VS16 emoji and combining marks never overflow the tab bar, clip `›`, or misalign `TabHitbox` coordinates (Advances: BUG-0058).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/chrome.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:47-61 (truncate_to_width)
+  - crates/scriptui-tui/src/chrome.rs:143-211 (render_tab_bar label measurement, truncation, hitboxes, overflow indicators)
+  - crates/scriptui-tui/src/modals.rs:263-278 (Span::styled_graphemes + Span::raw(grapheme.symbol).width() convention)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `render_tab_bar`, `TabHitbox`, `render_status_bar`, `render_preview_edge_tab`, or `render_split_divider`.
+  - Do not add new crate dependencies.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Truncating long tab labels containing multi-scalar Unicode grapheme clusters (such as VS16-widened emoji `"\u{2764}\u{FE0F}"` or NFD combining marks `"e\u{0301}"`) never splits a cluster, never exceeds `remaining` display columns, preserves the right overflow indicator (`›`), and keeps every `TabHitbox` aligned with its rendered tab cells.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/chrome.rs` (`fn truncate_to_width(text: &str, max_width: usize) -> (String, usize)`):
+     - If `max_width == 0`, return `(String::new(), 0)`.
+     - Iterate whole extended grapheme clusters using Ratatui's `Span::raw(text).styled_graphemes(Style::default())` and measure each cluster's display width via `Span::raw(grapheme.symbol).width()`.
+     - Stop before pushing a cluster if `width.saturating_add(cluster_width) > max_width`; otherwise append the entire cluster (`grapheme.symbol`) to the output string and add `cluster_width` to `width`.
+     - Returned `(out, width)` must satisfy `width <= max_width` and `width == Span::raw(&out).width()`, with no split grapheme clusters and no orphaned combining marks.
+  2. `render_tab_bar`:
+     - Uses `truncate_to_width(full_label, remaining)` when `*full_width > remaining` so rendered tab spans never exceed `inner_end_x`, the `›` overflow indicator remains visible at `area.right() - 1` when `show_right` is true, and each `TabHitbox` rect width equals the exact rendered cell width of its tab without overlapping `‹` or `›`.
+
+Must still work:
+  - `tab_bar_scrolls_to_active_tab_with_overflow_indicators_and_valid_hitboxes` (ASCII and multi-byte/CJK active-tab scrolling, `‹`/`›` indicators, non-overlapping hitboxes, and ultra-narrow widths `0, 1, 2, 3`).
+  - `chrome_sanitizes_control_chars_in_tabs_and_status_bar` and `chrome_renders_tabs_edge_handle_and_telemetry_status_bar`.
+  - All existing workspace tests including mouse tab-click routing in `mouse.rs` and `tui_integration.rs`.
+
+Drops: none
+
+Tests:
+  - `chrome::tests::tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width` (`crates/scriptui-tui/src/chrome.rs`):
+    1. Direct `truncate_to_width` checks:
+       - `truncate_to_width(" \u{2764}\u{FE0F}\u{2764}\u{FE0F}\u{2764}\u{FE0F} ", 5)` -> `(" \u{2764}\u{FE0F}\u{2764}\u{FE0F}", 5)` with `Span::raw(&out).width() == 5`.
+       - `truncate_to_width(" \u{2764}\u{FE0F}\u{2764}\u{FE0F} ", 4)` -> `(" \u{2764}\u{FE0F}", 3)` with `Span::raw(&out).width() == 3`.
+       - `truncate_to_width("\u{2764}\u{FE0F}a", 1)` -> `("", 0)` and `truncate_to_width("\u{2764}\u{FE0F}a", 0)` -> `("", 0)`.
+       - `truncate_to_width("e\u{0301}e\u{0301}x", 2)` -> `("e\u{0301}e\u{0301}", 2)`.
+    2. Real `render_tab_bar` render via `TestBackend` with buffer 0 (active) = `"\u{2764}\u{FE0F}".repeat(6) + ".md"` and buffer 1 = `"next.md"`:
+       - At `Rect::new(0, 0, 12, 1)`: cell `(11, 0)` symbol is `"›"`, and the sole `TabHitbox` is `buffer_index == 0` with `rect == Rect::new(0, 0, 11, 1)`.
+       - At `Rect::new(0, 0, 11, 1)`: cell `(10, 0)` symbol is `"›"`, and the sole `TabHitbox` is `buffer_index == 0` with `rect == Rect::new(0, 0, 9, 1)` (leaving padding at `(9, 0)` and non-overlapping `"›"` at `(10, 0)`).
+    3. Real `render_tab_bar` render via `TestBackend` with buffer 0 (active) = `"e\u{0301}".repeat(8) + ".md"` and buffer 1 = `"b.md"` at `Rect::new(0, 0, 10, 1)`:
+       - Cell `(9, 0)` symbol is `"›"`, active `TabHitbox` fits within `0..9`, and rendered cells in `1..9` contain `"e\u{0301}"` with no cell equal to orphaned `"\u{0301}"`.
+    4. Narrow widths `0, 1, 2, 3` with both the VS16 emoji and NFD combining-mark active filenames render without panic; for widths `2` and `3`, cell `(width - 1, 0)` is `"›"` and every returned `TabHitbox` satisfies `hb.rect.right() < width`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width' crates/scriptui-tui/src/chrome.rs
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
