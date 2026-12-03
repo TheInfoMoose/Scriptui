@@ -4,8 +4,8 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::Frame;
 use scriptui_core::{
-    char_display_width, highlight_editor_line, DocumentBuffer, EditorState, IndentStyle,
-    LineOverlay, WrappedLayout,
+    grapheme_display_width, highlight_editor_line, line_graphemes, DocumentBuffer, EditorState,
+    IndentStyle, LineOverlay, WrappedLayout,
 };
 
 use crate::layout_tree::{rgb_to_color, segment_to_style};
@@ -294,32 +294,44 @@ pub fn render_editor_viewport(
         let segments =
             highlight_editor_line(vl.logical_line, &line_text, gfm_doc, &state.theme, &overlay);
 
-        let mut styled_chars: Vec<(char, Style)> = Vec::with_capacity(line_char_len);
+        let mut char_styles: Vec<Style> = Vec::with_capacity(line_char_len);
         for seg in &segments {
             let mut style = segment_to_style(seg);
             if seg.bg.is_none() {
                 style = style.bg(bg_color);
             }
-            for ch in seg.text.chars() {
-                styled_chars.push((ch, style));
+            for _ in seg.text.chars() {
+                char_styles.push(style);
             }
         }
 
-        let slice_start = vl.char_start.min(styled_chars.len());
-        let slice_end = vl.char_end.min(styled_chars.len());
-        let visual_slice = &styled_chars[slice_start..slice_end];
+        let slice_start = vl.char_start.min(line_char_len);
+        let slice_end = vl.char_end.min(line_char_len).max(slice_start);
+        let start_byte = line_text
+            .char_indices()
+            .nth(slice_start)
+            .map_or(line_text.len(), |(byte_idx, _)| byte_idx);
+        let end_byte = line_text
+            .char_indices()
+            .nth(slice_end)
+            .map_or(line_text.len(), |(byte_idx, _)| byte_idx);
+        let visual_text_slice = &line_text[start_byte..end_byte];
 
         let mut display_col = 0usize;
         let mut last_cell: Option<(u16, u16)> = None;
         let right_edge = h_scroll.saturating_add(visible_width);
-        for &(ch, style) in visual_slice {
-            let w = char_display_width(ch, display_col, tab_width);
+        for (rel_char_start, _rel_char_end, grapheme) in line_graphemes(visual_text_slice) {
+            let style = char_styles
+                .get(slice_start + rel_char_start)
+                .copied()
+                .unwrap_or(base_style);
+            let w = grapheme_display_width(grapheme, display_col, tab_width);
             if w == 0 {
-                if !ch.is_control() {
+                if !grapheme.chars().any(char::is_control) {
                     if let Some(pos) = last_cell {
                         if let Some(cell) = buf.cell_mut(pos) {
                             let mut combined = cell.symbol().to_string();
-                            combined.push(ch);
+                            combined.push_str(grapheme);
                             cell.set_symbol(&combined);
                         }
                     }
@@ -329,7 +341,7 @@ pub fn render_editor_viewport(
             if display_col >= right_edge {
                 break;
             }
-            if ch == '\t' {
+            if grapheme == "\t" {
                 let mut rendered_cell = None;
                 for step in 0..w {
                     let cell_col = display_col + step;
@@ -358,7 +370,8 @@ pub fn render_editor_viewport(
             } else if display_col >= h_scroll && display_col.saturating_add(w) <= right_edge {
                 let x = text_area.x.saturating_add((display_col - h_scroll) as u16);
                 let mut rendered_cell = None;
-                if ch == ' ' && vl.wrap_index == 0 && vl.indent_guides.contains(&display_col) {
+                if grapheme == " " && vl.wrap_index == 0 && vl.indent_guides.contains(&display_col)
+                {
                     if let Some(cell) = buf.cell_mut((x, y)) {
                         cell.set_symbol("│");
                         cell.set_style(
@@ -370,8 +383,7 @@ pub fn render_editor_viewport(
                     }
                 } else {
                     if let Some(cell) = buf.cell_mut((x, y)) {
-                        let mut sym = [0u8; 4];
-                        cell.set_symbol(ch.encode_utf8(&mut sym));
+                        cell.set_symbol(grapheme);
                         cell.set_style(style);
                         rendered_cell = Some((x, y));
                     }
@@ -389,6 +401,15 @@ pub fn render_editor_viewport(
                 && display_col.saturating_add(w) > right_edge
             {
                 for cell_col in display_col..right_edge {
+                    let x = text_area.x.saturating_add((cell_col - h_scroll) as u16);
+                    if let Some(cell) = buf.cell_mut((x, y)) {
+                        cell.set_symbol(" ");
+                        cell.set_style(style);
+                    }
+                }
+                last_cell = None;
+            } else if w >= 2 && display_col < h_scroll && display_col.saturating_add(w) > h_scroll {
+                for cell_col in h_scroll..display_col.saturating_add(w).min(right_edge) {
                     let x = text_area.x.saturating_add((cell_col - h_scroll) as u16);
                     if let Some(cell) = buf.cell_mut((x, y)) {
                         cell.set_symbol(" ");
@@ -420,14 +441,18 @@ pub fn render_editor_viewport(
         let cursor_w = active
             .document
             .line_text(head_pos.line)
-            .and_then(|line| line.chars().nth(head_pos.col))
-            .map_or(1, |ch| {
-                if ch.is_control() {
-                    1
-                } else {
-                    char_display_width(ch, vis_col, tab_width).max(1)
-                }
-            });
+            .and_then(|line| {
+                line_graphemes(&line)
+                    .find(|&(g_start, g_end, _)| g_start <= head_pos.col && head_pos.col < g_end)
+                    .map(|(_, _, g)| {
+                        if g != "\t" && g.chars().any(char::is_control) {
+                            1
+                        } else {
+                            grapheme_display_width(g, vis_col, tab_width).max(1)
+                        }
+                    })
+            })
+            .unwrap_or(1);
         let screen_x = text_area.x.saturating_add((vis_col - h_scroll) as u16);
         let screen_y = text_area.y.saturating_add((vis_row - scroll_line) as u16);
         let cursor_end_x = screen_x
@@ -732,5 +757,149 @@ mod tests {
         assert_eq!(narrow_buf[(ntx + 2, nty)].symbol(), " ");
         assert_eq!(narrow_buf[(ntx + 2, nty)].fg, cursor_fg);
         assert_eq!(narrow_buf[(ntx + 2, nty)].bg, cursor_bg);
+    }
+
+    #[test]
+    fn viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes() {
+        let base_config = AppConfig {
+            line_numbers: false,
+            soft_wrap: true,
+            ..AppConfig::default()
+        };
+
+        // 1. Full-fit rendering & 2-cell cursor styling on VS16 emoji + flag + ASCII.
+        let mut state = EditorState::new(base_config.clone()).expect("editor state");
+        state.buffers.active_mut().document =
+            DocumentBuffer::from_str_content("\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}a");
+        let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+        let mut terminal = Terminal::new(TestBackend::new(12, 3)).expect("test terminal");
+
+        let mut draw_at_col = |col: usize| -> ratatui::buffer::Buffer {
+            {
+                let active = state.buffers.active_mut();
+                let offset = active.document.position_to_char(Position { line: 0, col });
+                active.document.set_selection(SelectionSet::point(offset));
+            }
+            let mut frame_buf = ratatui::buffer::Buffer::empty(Rect::default());
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    let _ = render_editor_viewport(frame, area, &mut state, true);
+                    frame_buf = frame.buffer_mut().clone();
+                })
+                .expect("draw viewport");
+            frame_buf
+        };
+
+        let buf = draw_at_col(0);
+        assert_eq!(buf[(0, 0)].symbol(), "\u{2764}\u{FE0F}");
+        assert_eq!(buf[(2, 0)].symbol(), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(buf[(4, 0)].symbol(), "a");
+        assert_eq!(buf[(0, 0)].bg, cursor_bg);
+        assert_eq!(buf[(1, 0)].bg, cursor_bg);
+        assert_ne!(buf[(2, 0)].bg, cursor_bg);
+
+        let buf = draw_at_col(2);
+        assert_eq!(buf[(2, 0)].bg, cursor_bg);
+        assert_eq!(buf[(3, 0)].bg, cursor_bg);
+        assert_ne!(buf[(0, 0)].bg, cursor_bg);
+        assert_ne!(buf[(4, 0)].bg, cursor_bg);
+
+        let buf = draw_at_col(4);
+        assert_eq!(buf[(4, 0)].bg, cursor_bg);
+
+        // 2. Intact ZWJ cluster symbol & subsequent cell alignment.
+        let mut zwj_state = EditorState::new(base_config.clone()).expect("zwj state");
+        {
+            let active = zwj_state.buffers.active_mut();
+            active.document = DocumentBuffer::from_str_content("\u{1F469}\u{200D}\u{1F4BB}Z");
+            let z_offset = active
+                .document
+                .position_to_char(Position { line: 0, col: 3 });
+            active.document.set_selection(SelectionSet::point(z_offset));
+        }
+        let zwj_cursor_bg = rgb_to_color(zwj_state.theme.palette.cursor_bg);
+        let mut zwj_terminal = Terminal::new(TestBackend::new(12, 2)).expect("zwj terminal");
+        zwj_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut zwj_state, true);
+            })
+            .expect("draw zwj viewport");
+        let zwj_buf = zwj_terminal.backend().buffer();
+        let z_x = grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4) as u16;
+        assert_eq!(zwj_buf[(0, 0)].symbol(), "\u{1F469}\u{200D}\u{1F4BB}");
+        assert_eq!(zwj_buf[(z_x, 0)].symbol(), "Z");
+        assert_eq!(zwj_buf[(z_x, 0)].bg, zwj_cursor_bg);
+
+        // 3. Soft-wrap at narrow width without splitting grapheme clusters.
+        let mut wrap_state = EditorState::new(base_config).expect("wrap state");
+        wrap_state.buffers.active_mut().document =
+            DocumentBuffer::from_str_content("\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}x");
+        let mut wrap_terminal = Terminal::new(TestBackend::new(5, 4)).expect("wrap terminal");
+        wrap_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut wrap_state, true);
+            })
+            .expect("draw wrapped viewport");
+        let wrap_buf = wrap_terminal.backend().buffer();
+        assert_eq!(wrap_buf[(0, 0)].symbol(), "\u{2764}\u{FE0F}");
+        assert_eq!(wrap_buf[(2, 0)].symbol(), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(wrap_buf[(4, 0)].symbol(), " ");
+        assert_eq!(wrap_buf[(0, 1)].symbol(), "\u{2764}\u{FE0F}");
+        assert_eq!(wrap_buf[(2, 1)].symbol(), "x");
+        for y in 0..4 {
+            for x in 0..5 {
+                let sym = wrap_buf[(x, y)].symbol();
+                assert!(
+                    !matches!(sym, "\u{2764}" | "\u{FE0F}" | "\u{1F1FA}" | "\u{1F1F8}"),
+                    "found split grapheme fragment {sym:?} at ({x}, {y})"
+                );
+            }
+        }
+
+        // 4. Left- and right-edge horizontal-scroll straddle & degenerate areas.
+        let hscroll_config = AppConfig {
+            line_numbers: false,
+            soft_wrap: false,
+            ..AppConfig::default()
+        };
+        let mut hscroll_state = EditorState::new(hscroll_config).expect("hscroll state");
+        hscroll_state.buffers.active_mut().document =
+            DocumentBuffer::from_str_content("\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}");
+        let mut hscroll_terminal = Terminal::new(TestBackend::new(3, 2)).expect("hscroll terminal");
+
+        hscroll_state.buffers.active_mut().scroll_col = 0;
+        hscroll_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut hscroll_state, false);
+            })
+            .expect("draw hscroll_col=0");
+        let buf0 = hscroll_terminal.backend().buffer();
+        assert_eq!(buf0[(0, 0)].symbol(), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(buf0[(2, 0)].symbol(), " ");
+
+        hscroll_state.buffers.active_mut().scroll_col = 1;
+        hscroll_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut hscroll_state, false);
+            })
+            .expect("draw hscroll_col=1");
+        let buf1 = hscroll_terminal.backend().buffer();
+        assert_eq!(buf1[(0, 0)].symbol(), " ");
+        assert_eq!(buf1[(1, 0)].symbol(), "\u{2764}\u{FE0F}");
+
+        let mut tiny_terminal = Terminal::new(TestBackend::new(1, 1)).expect("tiny terminal");
+        tiny_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut hscroll_state, false);
+                let _ =
+                    render_editor_viewport(frame, Rect::new(0, 0, 0, 0), &mut hscroll_state, false);
+            })
+            .expect("draw 1x1 and 0x0 areas without panic");
     }
 }
