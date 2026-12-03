@@ -1,0 +1,20 @@
+schema_version = 2
+
+[item]
+id = "TASK-0134"
+type = "task"
+title = "docs"
+status = "open"
+severity = "medium"
+scope_ref = "inbox"
+created_at = "2026-12-03T13:45:35Z"
+updated_at = "2026-12-03T13:45:35Z"
+source_ref = "STEP 28B"
+
+[effort]
+logged_time_minutes = 0
+iteration_count = 1
+
+[history]
+recurrence_count = 0
+previous_fixes = []

@@ -12,15 +12,15 @@
 
 **How to read this:** work goes strictly top to bottom through **Up Next**, one step at a time. The **#** column is the only order. Step IDs are kept because commits and notes cite them. A step whose "Waits on" names an Open Question or a **[USER]** action doesn't start until that's resolved.
 
-**Who runs what (phased workflow + Orrery `gemini-phased`):**
-- **Phase planner (fresh Claude session, `/phase-plan`)** writes the active phase as **contract steps**: behavior, public interfaces, exact user-visible strings and test outcomes. Neon chooses the implementation; the planner never pre-writes code. Outlines future phases and stops for user approval before staging.
-- **Phase issue fixer (fresh Sonnet session, `/phase-issue`)** handles a phase that stopped early: diagnoses the deferral, amends gates or re-splits steps.
-- **Phase reviewer (fresh Opus session, `/phase-review`)** reviews the finished phase in its own session, from snapshot-backed step commits (`git show <sha>`). The planner never reviews its own phase.
-- **Orchestrator / Validator (Hydrogen / Orrery `agy-hydrogen-orch` + `agy-hydrogen-val`)** runs the phase. At the start of each step, `phased:step_start` (`scripts/phased-step.sh pregate` + `neb start` + `scripts/phased-step.sh start`) takes a repository snapshot. After Neon finishes, `phased:step_check` (`scripts/phased-step.sh check`) validates scope and `POST_GATE` strictly against that snapshot diff, the validator reads the diff, and `phased:step_commit` commits the step and closes its Nebulous task.
-- **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
+**Who runs what (phased workflow + Orrery):**
+- **Project / phase planner (fresh `Neon High` session, `/project-plan` / `/phase-plan`)** writes roadmap goals and the active phase as **contract steps**: behavior, public interfaces, exact user-visible strings, and test outcomes. Neon chooses the implementation; the planner never pre-writes code. Stops for operator approval before staging. (`Carbon Medium`/`Carbon High` flagged only for complex steps, architectural escalations, or `--profile high-assurance`.)
+- **Phase issue fixer (fresh `Neon High` session, `/phase-issue`)** handles a phase that stopped early or deferred a step: diagnoses the deferral, amends gates or re-splits steps (`Carbon` only for complex escalations).
+- **Phase reviewer (fresh `Neon High` session, `/phase-review`)** runs an independent blind code-first pass sealed before inspecting the plan or contracts, then audits against snapshot-backed step commits (`git show <sha>`). The planner never reviews its own phase. (`Carbon High` only for complex or `--profile high-assurance` reviews.)
+- **Orchestrator / Validator (Hydrogen / Orrery)** handles mechanical intra-phase step dispatch and checklist validation only. At the start of each step, `phased:step_start` (`scripts/phased-step.sh pregate` + `neb start` + `scripts/phased-step.sh start`) takes a repository snapshot. After Neon finishes, `phased:step_check` (`scripts/phased-step.sh check`) validates scope and `POST_GATE` strictly against that snapshot diff, the validator checks the diff against the contract, and `phased:step_commit` commits the step and closes its Nebulous task.
+- **Coder (Neon Medium `/goal` -> Neon High `/boost` or Strike-1 retry)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 27):** Complete Unicode grapheme-cluster display-width alignment across editor layout/viewport (`BUG-0062`), preview whitespace + combining-mark word partitioning (`BUG-0063`), and status-bar narrow right-truncation positive assertions (`TASK-0124`), then re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-02` for the `v0.1.0` release cut.
+**Phase goal (Phase 28):** Re-stage deferred STEP 27C (`BUG-0063`, `TASK-0127`, `TASK-0130`) to preserve whitespace + combining-mark grapheme clusters in Markdown preview word splitting with `width = 20` end-to-end wrap tests, and re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-03` for the `v0.1.0` release cut.
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,11 +28,8 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 27A** | `/goal` | core | `crates/scriptui-core/src/layout.rs`, `crates/scriptui-core/src/lib.rs` | — |
-| 2 | **STEP 27B** | `/goal` | tui | `crates/scriptui-tui/src/viewport.rs` | STEP 27A |
-| 3 | **STEP 27C** | `/goal` | preview | `crates/scriptui-core/src/preview.rs` | — |
-| 4 | **STEP 27D** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
-| 5 | **STEP 27E** | `/goal` | docs | `CHANGELOG.md` | — |
+| 1 | **STEP 28A** | `/goal` | preview | `crates/scriptui-core/src/preview.rs` | — |
+| 2 | **STEP 28B** | `/goal` | docs | `CHANGELOG.md` | STEP 28A |
 
 ### Completed
 
@@ -138,6 +135,10 @@
 | **STEP 26A** | Done (`4dd4ee1`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
 | **STEP 26B** | Done (`9a5fc52`) | `/goal` | preview | `crates/scriptui-core/Cargo.toml`, `Cargo.lock`, `crates/scriptui-core/src/preview.rs` |
 | **STEP 26C** | Done (`7efbcf8`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs` |
+| **STEP 27A** | Done (`dadfa8a`) | `/goal` | core | `crates/scriptui-core/src/layout.rs`, `crates/scriptui-core/src/lib.rs` |
+| **STEP 27B** | Done (`a700920`) | `/goal` | tui | `crates/scriptui-tui/src/viewport.rs` |
+| **STEP 27D** | Done (`a3458c3`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
+| **STEP 27E** | Done (`66974d2`) | `/goal` | docs | `CHANGELOG.md` |
 
 ### Future phases
 
@@ -4246,6 +4247,116 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qx '# Changelog' CHANGELOG.md && grep -qx '## \[Unreleased\]' CHANGELOG.md && grep -qx '## \[0.1.0\] - 2026-12-02' CHANGELOG.md && grep -qx '### Added' CHANGELOG.md && grep -qE 'grapheme-cluster' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 28 Step Blocks
+
+### STEP 28A: Preserve Whitespace + Combining-Mark Grapheme Clusters in Preview Word Splitting (`BUG-0063`, `TASK-0130`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 28A: Partition `split_word_pieces` in `crates/scriptui-core/src/preview.rs` on extended Unicode grapheme cluster boundaries so whitespace + combining-mark clusters (`" \u{0301}"`) stay intact and verify end-to-end `build_preview` wrapping at `width = 20` (Advances: BUG-0063, TASK-0127, TASK-0130).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/preview.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/preview.rs:55-79 (build_preview effective_width = width.max(20))
+  - crates/scriptui-core/src/preview.rs:1109-1208 (wrap_segments, split_word_pieces, trim_trailing_whitespace)
+  - crates/scriptui-core/src/preview.rs:1568-1688 (preview_wraps_and_truncates_grapheme_clusters_without_splitting)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change `build_preview`'s `width.max(20)` clamp or public signatures of `build_preview`, `PreviewDocument`, or `PreviewLine`.
+  - Do not modify `Cargo.toml` or `Cargo.lock`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Markdown preview paragraph word splitting keeps extended Unicode grapheme clusters consisting of a whitespace character plus combining mark(s) (such as `" \u{0301}"`) together as non-whitespace grapheme units so `wrap_segments` never strips the base space and leaves an orphaned combining mark at line start, verified end-to-end through `build_preview` under its `width.max(20)` floor.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/preview.rs` (`split_word_pieces`):
+     - Iterate extended grapheme clusters with byte offsets via `text.grapheme_indices(true)` (`unicode_segmentation::UnicodeSegmentation`) instead of `text.char_indices()`.
+     - Classify each grapheme cluster `g` as collapsible whitespace iff `g.chars().all(char::is_whitespace)`.
+     - Coalesce consecutive grapheme clusters sharing the same `in_ws` boolean into contiguous `&text[start..idx]` slices, returning an empty `Vec` on empty `text`.
+     - Because `" \u{0301}"` contains non-whitespace `'\u{0301}'`, `g.chars().all(char::is_whitespace)` evaluates to `false`: plain spaces before or after `" \u{0301}"` split cleanly into separate whitespace pieces, while `" \u{0301}"` remains attached to its base space and is not dropped when `current_width == 0` in `wrap_segments`.
+
+Must still work:
+  - `build_preview` keeps `let effective_width = width.max(20);` unchanged.
+  - `preview_wraps_and_truncates_grapheme_clusters_without_splitting`, `preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks`, `preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines`, `wide_table_shrinks_and_measures_display_width`, and all existing `scriptui-core` / `scriptui-tui` tests.
+
+Drops: none
+
+Tests:
+  - `preview::tests::preview_keeps_whitespace_combining_mark_graphemes_intact` (`crates/scriptui-core/src/preview.rs`):
+    1. Direct `split_word_pieces`:
+       - `split_word_pieces(" \u{0301}word") == vec![" \u{0301}word"]`.
+       - `split_word_pieces("alpha  \u{0301} beta") == vec!["alpha", " ", " \u{0301}", " ", "beta"]`.
+       - `split_word_pieces("alpha  \t beta") == vec!["alpha", "  \t ", "beta"]` and `split_word_pieces("").is_empty()`.
+    2. Direct `wrap_segments`:
+       - Single segment `" \u{0301}word"` at `max_width = 10` -> `vec![" \u{0301}word"]` (base space preserved; line does not start with `'\u{0301}'`).
+       - Single segment `"alpha  \u{0301}beta"` at `max_width = 6` -> `vec!["alpha", " \u{0301}beta"]`.
+       - Single segment `" \u{0301}"` at `max_width = 1` -> `vec![" \u{0301}"]`.
+    3. End-to-end `build_preview` at `width = 20` (respecting `width.max(20)` clamp with an 18-column prefix so wrapping triggers on the 5-column `" \u{0301}beta"` piece):
+       - `build_preview("**abcdefghij01234567** \u{0301}beta\n", &theme, 20).plain_lines() == vec!["abcdefghij01234567", " \u{0301}beta"]`.
+       - `build_preview("abcdefghij01234567  \u{0301}beta\n", &theme, 20).plain_lines() == vec!["abcdefghij01234567", " \u{0301}beta"]`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'grapheme_indices\(true\)' crates/scriptui-core/src/preview.rs && grep -qE 'fn preview_keeps_whitespace_combining_mark_graphemes_intact' crates/scriptui-core/src/preview.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 28B: Re-Stamp `CHANGELOG.md` `[0.1.0]` Date to `2026-12-03`
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 28B: Re-stamp `CHANGELOG.md` `[0.1.0]` release date from `2026-12-02` to `2026-12-03` to match the post-Phase-28 `v0.1.0` release cut.
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - CHANGELOG.md:1-26 (Keep a Changelog headings, [0.1.0] entry, and footer links)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not remove or alter `## [Unreleased]`, `### Added`, any existing feature bullet, or the `[Unreleased]` / `[0.1.0]` comparison links.
+
+[PRE_GATE]
+grep -qE 'grapheme_indices\(true\)' crates/scriptui-core/src/preview.rs && grep -qE '^## \[0\.1\.0\] - ' CHANGELOG.md
+
+[MUTATION_SPEC]
+Goal: `CHANGELOG.md` carries the exact `2026-12-03` release date on `## [0.1.0]` so the changelog matches the `v0.1.0` tag date after STEP 28A lands.
+
+Contract & Behavior:
+  1. `CHANGELOG.md`:
+     - Update heading `## [0.1.0] - 2026-12-02` to exact line `## [0.1.0] - 2026-12-03`.
+     - Preserve all other lines (`# Changelog`, `## [Unreleased]`, `### Added`, all `[0.1.0]` bullets, and footer reference links) unchanged.
+
+Must still work:
+  - Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0 structure (`# Changelog`, `## [Unreleased]`, `## [0.1.0] - 2026-12-03`, `### Added`, footer comparison links).
+  - Workspace base gate passes cleanly.
+
+Drops: none
+
+Tests:
+  - Docs-only step; `POST_GATE` verifies exact headings, `2026-12-03` release date, grapheme-cluster wording, and comparison links alongside the workspace base gate.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qx '# Changelog' CHANGELOG.md && grep -qx '## \[Unreleased\]' CHANGELOG.md && grep -qx '## \[0\.1\.0\] - 2026-12-03' CHANGELOG.md && grep -qx '### Added' CHANGELOG.md && grep -qE 'grapheme-cluster' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.

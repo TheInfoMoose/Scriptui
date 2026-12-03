@@ -31,3 +31,10 @@ title = "GFM parsing, syntect syntax highlighting, styled live preview, and embe
 status = "open"
 severity = "medium"
 created_at = "2026-12-03T03:04:49Z"
+
+[[items.tasks]]
+id = "TASK-0133"
+title = "preview"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T13:45:35Z"
