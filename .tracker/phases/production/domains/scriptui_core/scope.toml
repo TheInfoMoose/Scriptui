@@ -1,0 +1,20 @@
+[scope]
+id = "scriptui_core"
+target = "crates/scriptui-core"
+tech_stack = [
+    "rust",
+    "ropey",
+    "comrak",
+    "syntect",
+    "spellbook",
+    "regex",
+    "unicode-segmentation",
+    "unicode-width",
+    "serde",
+    "toml",
+]
+description = "Headless editor and GFM Markdown engine (zero TUI imports) with Ropey buffers, transactional undo/redo, multi-cursor selections, grapheme soft-wrap layout, regex find/replace, syntect highlighting, embedded en_US Hunspell spellcheck, and TOML palettes/config."
+
+[items]
+bugs = []
+features = []

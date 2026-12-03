@@ -437,7 +437,7 @@ created_at = "2026-12-02T11:54:19Z"
 [[items.bugs]]
 id = "BUG-0062"
 title = "Editor layout soft-wrap, cell mapping, and viewport measure per-char UnicodeWidthChar instead of grapheme clusters"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-12-03T01:44:31Z"
 
@@ -1312,7 +1312,7 @@ created_at = "2026-12-02T12:13:53Z"
 [[items.tasks]]
 id = "TASK-0124"
 title = "Add positive content assertions to narrow right-truncation subtest in status_bar_measures_and_truncates_wide_and_grapheme_text"
-status = "pending"
+status = "closed"
 severity = "low"
 created_at = "2026-12-03T01:44:30Z"
 

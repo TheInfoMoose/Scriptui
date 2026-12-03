@@ -1,0 +1,15 @@
+[scope]
+id = "docs"
+target = "docs"
+tech_stack = ["markdown"]
+description = "Functional verification matrix, codebase audit report, user guide (`README.md`), changelog, and third-party license attribution."
+
+[items]
+bugs = []
+
+[[items.features]]
+id = "FEAT-0001"
+title = "Functional verification matrix, codebase audit report, and user keybinding/theme guide"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T03:04:49Z"

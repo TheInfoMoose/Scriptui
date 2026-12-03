@@ -1,0 +1,32 @@
+name = "Scriptui"
+description = "Retro-futuristic Ratatui terminal text editor and GitHub Flavored Markdown (GFM) IDE with Ropey rope buffers, multi-cursor editing, live styled preview, and embedded Hunspell spellcheck."
+theme = "crt_amber"
+active_adapters = ["nebulous"]
+
+[grid]
+cols = 8
+rows = 6
+
+[[connections]]
+from = "scriptui_tui"
+to = "scriptui_core"
+kind = "depends_on"
+label = "editor engine, GFM preview & spellcheck"
+
+[[connections]]
+from = "scripts"
+to = "scriptui_tui"
+kind = "invokes"
+label = "phased step gates & CI checks"
+
+[[connections]]
+from = "docs"
+to = "scriptui_core"
+kind = "custom"
+label = "documents verification matrix & audit"
+
+[[connections]]
+from = "docs"
+to = "scriptui_tui"
+kind = "custom"
+label = "documents CLI, palettes & keybindings"

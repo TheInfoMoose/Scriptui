@@ -1,0 +1,28 @@
+[scope]
+id = "scriptui_tui"
+target = "crates/scriptui-tui"
+tech_stack = [
+    "rust",
+    "ratatui",
+    "crossterm",
+    "clap",
+    "signal-hook",
+]
+description = "Ratatui + Crossterm TUI frontend (`scriptui` binary) with `clap` CLI (`dict import`, `--theme`, `--locale`), `TerminalGuard` + OSC 52 clipboard, tab/status bars, split/full Markdown preview pane, find/replace bar, command palette, modals, and mouse routing."
+
+[items]
+bugs = []
+
+[[items.features]]
+id = "FEAT-0005"
+title = "Ratatui split/full GFM preview pane, line-number gutter, mouse split-drag, and OSC 52 clipboard"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T03:04:49Z"
+
+[[items.features]]
+id = "FEAT-0006"
+title = "Interactive command palette, inline find/replace bar, spellcheck quick-fix modal, and dict import CLI"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T03:04:49Z"

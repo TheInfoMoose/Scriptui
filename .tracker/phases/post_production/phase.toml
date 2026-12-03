@@ -14,6 +14,21 @@ id = "scripts"
 type = "build_scripts"
 path = "domains/scripts"
 
+[[scopes.manifest]]
+id = "docs"
+type = "rust_crate"
+path = "domains/docs"
+
+[[scopes.manifest]]
+id = "scriptui_core"
+type = "rust_crate"
+path = "domains/scriptui_core"
+
+[[scopes.manifest]]
+id = "scriptui_tui"
+type = "rust_crate"
+path = "domains/scriptui_tui"
+
 [summary]
 total_items = 0
 completed_items = 0

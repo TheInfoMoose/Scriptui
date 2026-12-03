@@ -1,0 +1,35 @@
+id = "docs"
+name = "docs & verification matrix"
+kind = "concept"
+description = "Functional verification matrix, codebase audit report, user guide (`README.md`), changelog, and third-party license attribution."
+relative_path = "docs"
+tags = [
+    "docs",
+    "verification",
+    "audit",
+    "changelog",
+]
+tech_stack = ["markdown"]
+files = [
+    "docs/functional-verification-matrix.md",
+    "docs/codebase-audit-report.md",
+    "README.md",
+    "CHANGELOG.md",
+    "THIRD_PARTY_LICENSES.md",
+]
+flags = []
+
+[position]
+col = 2
+row = 2
+
+[[features]]
+id = "verification_matrix_and_docs"
+title = "Functional verification matrix, codebase audit report, and user keybinding/theme guide"
+pushed = true
+external_id = "FEAT-0001"
+
+[[external_tasks]]
+external_id = "FEAT-0001"
+title = "Functional verification matrix, codebase audit report, and user keybinding/theme guide"
+status = "pending"

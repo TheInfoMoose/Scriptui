@@ -1,0 +1,15 @@
+[scope]
+id = "scriptui_tui"
+target = "crates/scriptui-tui"
+tech_stack = [
+    "rust",
+    "ratatui",
+    "crossterm",
+    "clap",
+    "signal-hook",
+]
+description = "Ratatui + Crossterm TUI frontend (`scriptui` binary) with `clap` CLI (`dict import`, `--theme`, `--locale`), `TerminalGuard` + OSC 52 clipboard, tab/status bars, split/full Markdown preview pane, find/replace bar, command palette, modals, and mouse routing."
+
+[items]
+bugs = []
+features = []

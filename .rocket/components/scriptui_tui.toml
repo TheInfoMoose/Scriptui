@@ -1,0 +1,63 @@
+id = "scriptui_tui"
+name = "scriptui-tui"
+kind = "ui_view"
+description = "Ratatui + Crossterm TUI frontend (`scriptui` binary) with `clap` CLI (`dict import`, `--theme`, `--locale`), `TerminalGuard` + OSC 52 clipboard, tab/status bars, split/full Markdown preview pane, find/replace bar, command palette, modals, and mouse routing."
+relative_path = "crates/scriptui-tui"
+tags = [
+    "tui",
+    "cli",
+    "ratatui",
+    "crossterm",
+    "osc52",
+]
+tech_stack = [
+    "rust",
+    "ratatui",
+    "crossterm",
+    "clap",
+    "signal-hook",
+]
+files = [
+    "crates/scriptui-tui/Cargo.toml",
+    "crates/scriptui-tui/src/lib.rs",
+    "crates/scriptui-tui/src/main.rs",
+    "crates/scriptui-tui/src/app.rs",
+    "crates/scriptui-tui/src/chrome.rs",
+    "crates/scriptui-tui/src/cli.rs",
+    "crates/scriptui-tui/src/find_bar.rs",
+    "crates/scriptui-tui/src/layout_tree.rs",
+    "crates/scriptui-tui/src/modals.rs",
+    "crates/scriptui-tui/src/mouse.rs",
+    "crates/scriptui-tui/src/palette.rs",
+    "crates/scriptui-tui/src/preview_pane.rs",
+    "crates/scriptui-tui/src/terminal.rs",
+    "crates/scriptui-tui/src/viewport.rs",
+    "crates/scriptui-tui/tests/tui_integration.rs",
+]
+flags = ["binary"]
+
+[position]
+col = 2
+row = 0
+
+[[features]]
+id = "ratatui_split_markdown_ide"
+title = "Ratatui split/full GFM preview pane, line-number gutter, mouse split-drag, and OSC 52 clipboard"
+pushed = true
+external_id = "FEAT-0005"
+
+[[features]]
+id = "command_palette_and_dict_cli"
+title = "Interactive command palette, inline find/replace bar, spellcheck quick-fix modal, and dict import CLI"
+pushed = true
+external_id = "FEAT-0006"
+
+[[external_tasks]]
+external_id = "FEAT-0005"
+title = "Ratatui split/full GFM preview pane, line-number gutter, mouse split-drag, and OSC 52 clipboard"
+status = "pending"
+
+[[external_tasks]]
+external_id = "FEAT-0006"
+title = "Interactive command palette, inline find/replace bar, spellcheck quick-fix modal, and dict import CLI"
+status = "pending"

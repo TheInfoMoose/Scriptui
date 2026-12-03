@@ -1,0 +1,9 @@
+[scope]
+id = "docs"
+target = "docs"
+tech_stack = ["markdown"]
+description = "Functional verification matrix, codebase audit report, user guide (`README.md`), changelog, and third-party license attribution."
+
+[items]
+bugs = []
+features = []

@@ -1,0 +1,39 @@
+id = "scripts"
+name = "phased workflow scripts & CI"
+kind = "custom"
+description = "Phased workflow step gates (`scripts/phased-step.sh`), agent dispatch (`scripts/neon-dispatch`), GitHub Actions CI/release workflows, and `deny.toml` policy."
+relative_path = "scripts"
+tags = [
+    "scripts",
+    "ci",
+    "release",
+    "phased-workflow",
+]
+tech_stack = [
+    "shell",
+    "github-actions",
+    "toml",
+]
+files = [
+    "scripts/phased-step.sh",
+    "scripts/neon-dispatch",
+    ".github/workflows/ci.yml",
+    ".github/workflows/release.yml",
+    "deny.toml",
+]
+flags = []
+
+[position]
+col = 0
+row = 2
+
+[[features]]
+id = "phased_step_and_ci"
+title = "Phased workflow step gates, agent dispatch scripts, and CI verification"
+pushed = true
+external_id = "FEAT-0002"
+
+[[external_tasks]]
+external_id = "FEAT-0002"
+title = "Phased workflow step gates, agent dispatch scripts, and CI verification"
+status = "pending"

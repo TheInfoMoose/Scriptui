@@ -1,0 +1,33 @@
+[scope]
+id = "scriptui_core"
+target = "crates/scriptui-core"
+tech_stack = [
+    "rust",
+    "ropey",
+    "comrak",
+    "syntect",
+    "spellbook",
+    "regex",
+    "unicode-segmentation",
+    "unicode-width",
+    "serde",
+    "toml",
+]
+description = "Headless editor and GFM Markdown engine (zero TUI imports) with Ropey buffers, transactional undo/redo, multi-cursor selections, grapheme soft-wrap layout, regex find/replace, syntect highlighting, embedded en_US Hunspell spellcheck, and TOML palettes/config."
+
+[items]
+bugs = []
+
+[[items.features]]
+id = "FEAT-0003"
+title = "Headless Ropey multi-buffer editor with transactional undo/redo, multi-cursor selections, and regex find/replace"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T03:04:49Z"
+
+[[items.features]]
+id = "FEAT-0004"
+title = "GFM parsing, syntect syntax highlighting, styled live preview, and embedded en_US Hunspell spellcheck"
+status = "open"
+severity = "medium"
+created_at = "2026-12-03T03:04:49Z"
