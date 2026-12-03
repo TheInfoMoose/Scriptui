@@ -1333,7 +1333,7 @@ created_at = "2026-12-03T02:13:59Z"
 [[items.tasks]]
 id = "TASK-0127"
 title = "preview"
-status = "open"
+status = "pending"
 severity = "medium"
 created_at = "2026-12-03T02:13:59Z"
 
@@ -1350,3 +1350,10 @@ title = "docs"
 status = "open"
 severity = "medium"
 created_at = "2026-12-03T02:13:59Z"
+
+[[items.tasks]]
+id = "TASK-0130"
+title = "Adjust STEP 27C build_preview test widths for width.max(20) clamp"
+status = "pending"
+severity = "high"
+created_at = "2026-12-03T02:37:44Z"

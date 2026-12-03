@@ -4,11 +4,11 @@ schema_version = 2
 id = "TASK-0127"
 type = "task"
 title = "preview"
-status = "open"
+status = "pending"
 severity = "medium"
 scope_ref = "inbox"
 created_at = "2026-12-03T02:13:59Z"
-updated_at = "2026-12-03T02:13:59Z"
+updated_at = "2026-12-03T02:40:11Z"
 source_ref = "STEP 27C"
 
 [effort]
