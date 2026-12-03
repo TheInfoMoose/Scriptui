@@ -924,17 +924,45 @@ mod tests {
         let mut narrow_state =
             EditorState::new(AppConfig::default()).expect("default editor state");
         narrow_state.theme.name = "\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}テーマ".to_string();
-        for width in [38u16, 40u16] {
-            let narrow_cells = render_status_cells(&narrow_state, Rect::new(0, 0, width, 1));
+        let expected_prefix = "Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ ";
+        let assert_no_split_graphemes = |cells: &[String], width: u16| {
             for forbidden in ["\u{1F1FA}", "\u{1F1F8}", "\u{2764}", "\u{FE0F}"] {
                 assert!(
-                    narrow_cells.iter().all(|sym| sym != forbidden),
-                    "found split grapheme {forbidden:?} at width {width}: {narrow_cells:?}"
+                    cells.iter().all(|sym| sym != forbidden),
+                    "found split grapheme {forbidden:?} at width {width}: {cells:?}"
                 );
             }
-        }
-        for width in [0u16, 1u16, 2u16, 3u16] {
-            let _ = render_status_cells(&narrow_state, Rect::new(0, 0, width, 1));
-        }
+        };
+
+        let cells_38 = render_status_cells(&narrow_state, Rect::new(0, 0, 38, 1));
+        assert_eq!(cells_38[0..37].concat(), expected_prefix);
+        assert_eq!(cells_38[37], " ");
+        assert_no_split_graphemes(&cells_38, 38);
+
+        let cells_40 = render_status_cells(&narrow_state, Rect::new(0, 0, 40, 1));
+        assert_eq!(cells_40[0..37].concat(), expected_prefix);
+        assert_eq!(cells_40[37], "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(cells_40[39], " ");
+        assert_no_split_graphemes(&cells_40, 40);
+
+        let cells_41 = render_status_cells(&narrow_state, Rect::new(0, 0, 41, 1));
+        assert_eq!(cells_41[0..37].concat(), expected_prefix);
+        assert_eq!(cells_41[37], "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(cells_41[39], "\u{2764}\u{FE0F}");
+        assert_no_split_graphemes(&cells_41, 41);
+
+        assert!(render_status_cells(&narrow_state, Rect::new(0, 0, 0, 1)).is_empty());
+        assert_eq!(
+            render_status_cells(&narrow_state, Rect::new(0, 0, 1, 1)),
+            vec!["L"]
+        );
+        assert_eq!(
+            render_status_cells(&narrow_state, Rect::new(0, 0, 2, 1)).concat(),
+            "Ln"
+        );
+        assert_eq!(
+            render_status_cells(&narrow_state, Rect::new(0, 0, 3, 1)).concat(),
+            "Ln "
+        );
     }
 }
