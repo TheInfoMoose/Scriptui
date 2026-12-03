@@ -4,11 +4,11 @@ schema_version = 2
 id = "TASK-0120"
 type = "task"
 title = "Strengthen chrome::tests::tab_bar_truncates_vs16_emoji_and_combining_marks_by_grapheme_width for zero-width and multi-char graphemes"
-status = "pending"
+status = "closed"
 severity = "low"
 scope_ref = "inbox"
 created_at = "2026-12-02T11:54:13Z"
-updated_at = "2026-12-02T11:54:46Z"
+updated_at = "2026-12-03T01:46:49Z"
 
 [effort]
 logged_time_minutes = 0
@@ -16,4 +16,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-03"
+commit = "4dd4ee1"
+summary = "Strengthened tab-bar grapheme truncation test for zero-width combining marks and regional indicator flags in STEP 26A (verified in Phase 26 review)"

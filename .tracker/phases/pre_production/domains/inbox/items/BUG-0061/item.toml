@@ -2,11 +2,11 @@
 id = "BUG-0061"
 type = "bug"
 title = "Spell popup and confirm modal desired_width uses chars().count() instead of display width"
-status = "pending"
+status = "closed"
 severity = "low"
 scope_ref = "inbox"
 created_at = "2026-12-02T11:54:19Z"
-updated_at = "2026-12-02T11:54:51Z"
+updated_at = "2026-12-03T01:46:53Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-03"
+commit = "7efbcf8"
+summary = "Sized render_spell_quick_fix and render_confirm_modal by Unicode display width via modal_desired_width in STEP 26C (verified in Phase 26 review)"
