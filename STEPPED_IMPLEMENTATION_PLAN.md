@@ -20,7 +20,7 @@
 - **Coder (Neon / Orrery `agy-neon-impl`)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 26):** Resolve the four Phase 25 review Unicode display-width and grapheme-cluster follow-ups: measure and truncate `render_status_bar` by grapheme width and strengthen tab-bar grapheme tests (`BUG-0059`, `TASK-0120`), upgrade `preview.rs` `wrap_segments` hard-break and `truncate_segments` to whole grapheme clusters (`BUG-0060`), and size `render_spell_quick_fix` and `render_confirm_modal` by Unicode display width (`BUG-0061`).
+**Phase goal (Phase 27):** Complete Unicode grapheme-cluster display-width alignment across editor layout/viewport (`BUG-0062`), preview whitespace + combining-mark word partitioning (`BUG-0063`), and status-bar narrow right-truncation positive assertions (`TASK-0124`), then re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-02` for the `v0.1.0` release cut.
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,9 +28,11 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 26A** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
-| 2 | **STEP 26B** | `/goal` | preview | `crates/scriptui-core/Cargo.toml`, `Cargo.lock`, `crates/scriptui-core/src/preview.rs` | — |
-| 3 | **STEP 26C** | `/goal` | tui | `crates/scriptui-tui/src/modals.rs` | — |
+| 1 | **STEP 27A** | `/goal` | core | `crates/scriptui-core/src/layout.rs`, `crates/scriptui-core/src/lib.rs` | — |
+| 2 | **STEP 27B** | `/goal` | tui | `crates/scriptui-tui/src/viewport.rs` | STEP 27A |
+| 3 | **STEP 27C** | `/goal` | preview | `crates/scriptui-core/src/preview.rs` | — |
+| 4 | **STEP 27D** | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` | — |
+| 5 | **STEP 27E** | `/goal` | docs | `CHANGELOG.md` | — |
 
 ### Completed
 
@@ -133,6 +135,9 @@
 | **STEP 24C** | Done (`6a24d26`) | `/goal` | docs | `CHANGELOG.md` |
 | **STEP 25A** | Done (`eb5f058`) | `/goal` | ci | `.github/workflows/release.yml` |
 | **STEP 25B** | Done (`b8977a2`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
+| **STEP 26A** | Done (`4dd4ee1`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
+| **STEP 26B** | Done (`9a5fc52`) | `/goal` | preview | `crates/scriptui-core/Cargo.toml`, `Cargo.lock`, `crates/scriptui-core/src/preview.rs` |
+| **STEP 26C** | Done (`7efbcf8`) | `/goal` | tui | `crates/scriptui-tui/src/modals.rs` |
 
 ### Future phases
 
@@ -3913,6 +3918,334 @@ Tests:
 
 [POST_GATE]
 cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn modal_desired_width' crates/scriptui-tui/src/modals.rs && grep -qE 'fn spell_popup_and_confirm_modal_size_by_unicode_display_width' crates/scriptui-tui/src/modals.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+## Phase 27 Step Blocks
+
+### STEP 27A: Grapheme-Cluster Width, Wrapping & Cell Mapping in Editor Layout (`BUG-0062`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 27A: Upgrade `scriptui-core::layout` soft-wrapping, line width measurement, and logical/display cell mapping to extended Unicode grapheme clusters (`unicode-segmentation` + `UnicodeWidthStr`) while preserving `char`-indexed `Position` and `VisualLine` boundaries (Advances: BUG-0062).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/layout.rs
+  - crates/scriptui-core/src/lib.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/layout.rs:1-275 (VisualLine, WrappedLayout, char_display_width, line_display_width, logical_col_to_display_col, display_col_to_logical_col, compute_wrapped_layout)
+  - crates/scriptui-core/src/lib.rs:35-38 (layout re-exports)
+  - crates/scriptui-core/Cargo.toml:22-23 (unicode-segmentation and unicode-width dependencies)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not remove or change the signature of `char_display_width`, `compute_indent_guides`, `compute_wrapped_layout`, `display_col_to_logical_col`, `line_display_width`, `logical_col_to_display_col`, `VisualLine`, or `WrappedLayout`.
+  - Do not modify `Cargo.toml` or `Cargo.lock`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Editor line display-width calculation, soft-wrap boundary selection, and bidirectional `Position` <-> display-cell mapping operate on whole extended Unicode grapheme clusters so VS16 emoji, regional indicator flags, ZWJ sequences, and combining-mark clusters have accurate terminal cell widths and never split across wrapped `VisualLine`s or mid-cluster mouse clicks.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/layout.rs` and `crates/scriptui-core/src/lib.rs`:
+     - Retain `pub fn char_display_width(ch: char, col_cells: usize, tab_width: usize) -> usize` unchanged for callers expecting single-`char` width.
+     - Add `pub fn grapheme_display_width(grapheme: &str, col_cells: usize, tab_width: usize) -> usize` and re-export it from `crates/scriptui-core/src/lib.rs`:
+       - When `grapheme == "\t"`, return `step - (col_cells % step)` where `step = tab_width.max(1)`.
+       - When `grapheme.is_empty()` or `grapheme.chars().any(char::is_control)`, return `0`.
+       - Otherwise return `unicode_width::UnicodeWidthStr::width(grapheme)`.
+     - Add `pub fn line_graphemes(line: &str) -> impl Iterator<Item = (usize, usize, &str)> + '_` and re-export it from `crates/scriptui-core/src/lib.rs`:
+       - Iterate extended grapheme clusters via `unicode_segmentation::UnicodeSegmentation::graphemes(line, true)`, yielding `(char_start, char_end, grapheme)` in scalar `char` coordinates (`0..=line.chars().count()`).
+     - Update `line_display_width(line: &str, tab_width: usize) -> usize` to accumulate `grapheme_display_width(g, col, tab_width)` across `line_graphemes(line)`.
+     - Update `logical_col_to_display_col(line: &str, char_start: usize, logical_col: usize, tab_width: usize) -> usize`:
+       - Return `0` when `logical_col <= char_start`.
+       - Slice `line` starting at scalar `char` index `char_start` (clamped to `line.chars().count()`), let `target_rel = logical_col - char_start`, and iterate `(rel_start, rel_end, g)` in `line_graphemes(slice)`:
+         - Break when `rel_start >= target_rel`.
+         - Break without adding `g`'s width when `target_rel < rel_end` so an interior scalar `char` offset maps to the start display column of its enclosing grapheme cluster.
+         - Otherwise advance `col += grapheme_display_width(g, col, tab_width)`.
+     - Update `display_col_to_logical_col(line: &str, char_start: usize, char_end: usize, target_cell_col: usize, tab_width: usize) -> usize`:
+       - Return `char_end` when `char_end <= char_start`.
+       - Slice `line` over scalar `char` range `char_start..char_end` (clamped to `line.chars().count()`) and iterate `(rel_start, _rel_end, g)` in `line_graphemes(slice)`:
+         - Let `w = grapheme_display_width(g, cell_col, tab_width)`.
+         - When `target_cell_col < cell_col + w`, return `char_start + rel_start` (never an interior `char` offset inside a multi-`char` grapheme).
+         - Advance `cell_col += w`, returning `char_end` if `target_cell_col >= cell_col`.
+     - Update `compute_wrapped_layout(buf: &DocumentBuffer, viewport_width: usize, soft_wrap: bool, tab_width: usize) -> WrappedLayout`:
+       - Collect extended graphemes `graphemes: Vec<(usize, usize, &str)> = line_graphemes(&line).collect()` with `total_chars = graphemes.last().map_or(0, |&(_, end, _)| end)`.
+       - When `!soft_wrap || line_display_width(&line, tab_width) <= width`, emit a single `VisualLine` covering `0..total_chars`.
+       - Otherwise wrap across grapheme indices `start_g..graphemes.len()`:
+         - Advance `g_idx` while `cell_width + grapheme_display_width(g, cell_width, tab_width) <= width`; when the first grapheme at `g_idx == start_g` exceeds `width`, include that whole grapheme (`g_idx += 1`) before breaking so wide graphemes at `viewport_width == 1` stay intact and progress terminates.
+         - Prefer breaking after the last plain ASCII space or tab grapheme (`g == " " || g == "\t"`) in `start_g..max_end_g` (`ws_g + 1`) when `max_end_g < graphemes.len()`, so whitespace + combining-mark clusters (e.g., `" \u{0301}"`) are not treated as plain breakable whitespace and are never split; otherwise hard-break at `max_end_g`.
+         - Emit `VisualLine` with `char_start = graphemes[start_g].0` and `char_end = graphemes[end_g - 1].1`.
+
+Must still work:
+  - `soft_wrap_breaks_on_word_boundaries_and_hard_breaks_long_words`, `no_wrap_mode_preserves_one_visual_line_per_logical_line`, `logical_visual_roundtrip_and_indent_guides`, `soft_wrap_accounts_for_cjk_wide_chars_and_tab_stops`, `display_cell_mapping_handles_tabs_and_cjk_wide_chars`, and `soft_wrap_layout_spell_quick_fix_and_preview_sync`.
+  - All existing `scriptui-core` and `scriptui-tui` tests.
+
+Drops: none
+
+Tests:
+  - `layout::tests::grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks` (`crates/scriptui-core/src/layout.rs`):
+    1. `grapheme_display_width` and `line_display_width`:
+       - `grapheme_display_width("\u{2764}\u{FE0F}", 0, 4) == 2`, `grapheme_display_width("\u{1F1FA}\u{1F1F8}", 0, 4) == 2`, `grapheme_display_width("e\u{0301}", 0, 4) == 1`, `grapheme_display_width("\u{0301}", 0, 4) == 0`, `grapheme_display_width("\t", 1, 4) == 3`, `grapheme_display_width("\u{0007}", 0, 4) == 0`.
+       - `line_display_width("\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}e\u{0301}", 4) == 5`.
+    2. Soft-wrap on VS16 hearts (`"\u{2764}\u{FE0F}".repeat(4)`, 8 chars, 8 display cols) at `viewport_width = 5` -> 2 `VisualLine`s with `(char_start, char_end)` equal to `(0, 4)` and `(4, 8)`.
+    3. Multi-scalar grapheme preservation at odd widths and `viewport_width = 1`:
+       - `"\u{1F1FA}\u{1F1F8}".repeat(3)` at `viewport_width = 5` -> 2 `VisualLine`s `(0, 4)` and `(4, 6)`.
+       - `"\u{1F1FA}\u{1F1F8}\u{1F469}\u{200D}\u{1F4BB}a"` (flag `0..2`, ZWJ technologist `2..5`, `'a'` `5..6`) at `viewport_width = 1` -> 3 `VisualLine`s `(0, 2)`, `(2, 5)`, `(5, 6)`.
+       - `"alpha \u{0301}beta"` (`" \u{0301}"` at `5..7`) at `viewport_width = 7` -> no `VisualLine` boundary lands at `col == 6`.
+    4. Bidirectional cell mapping on `"\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}e\u{0301}x"` at `viewport_width = 20`:
+       - `logical_to_visual_cells` maps `col 0` and `col 1` -> `(0, 0)`, `col 2` and `col 3` -> `(0, 2)`, `col 4` and `col 5` -> `(0, 4)`, `col 6` -> `(0, 5)`, `col 7` -> `(0, 6)`.
+       - `visual_cells_to_logical` maps cells `0, 1 -> col 0`, cells `2, 3 -> col 2`, cell `4 -> col 4`, cell `5 -> col 6`, cell `99 -> col 7`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'pub fn grapheme_display_width\(' crates/scriptui-core/src/layout.rs && grep -qE 'pub fn line_graphemes\(' crates/scriptui-core/src/layout.rs && grep -qE 'grapheme_display_width' crates/scriptui-core/src/lib.rs && grep -qE 'line_graphemes' crates/scriptui-core/src/lib.rs && grep -qE 'fn grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks' crates/scriptui-core/src/layout.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 27B: Render Grapheme Clusters & Wide Grapheme Cursors in Editor Viewport (`BUG-0062`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 27B: Upgrade `render_editor_viewport` in `crates/scriptui-tui/src/viewport.rs` to render extended Unicode grapheme clusters and size multi-cell grapheme cursors via `line_graphemes` and `grapheme_display_width` so VS16 emoji, flags, ZWJ clusters, and combining marks align with Ratatui cells and edge clipping (Advances: BUG-0062).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/viewport.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/layout.rs:140-220 (grapheme_display_width, line_graphemes)
+  - crates/scriptui-tui/src/viewport.rs:1-25 (imports, ViewportMetrics)
+  - crates/scriptui-tui/src/viewport.rs:290-445 (line rendering and cursor overlay in render_editor_viewport)
+  - crates/scriptui-tui/src/viewport.rs:572-736 (existing CJK, tab, combining mark, and narrow straddle tests)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the public signatures of `ViewportMetrics`, `compute_gutter_width`, `ensure_cursor_visible`, or `render_editor_viewport`.
+  - Do not modify `Cargo.toml` or `Cargo.lock`.
+
+[PRE_GATE]
+grep -qE 'pub fn grapheme_display_width\(' crates/scriptui-core/src/layout.rs && grep -qE 'pub fn line_graphemes\(' crates/scriptui-core/src/layout.rs
+
+[MUTATION_SPEC]
+Goal: The editor viewport renders each extended Unicode grapheme cluster as one intact Ratatui cell symbol with matching continuation-cell clearing, left/right horizontal-scroll straddle blanking, and full-width cursor highlighting across VS16 emoji, regional indicator flags, ZWJ sequences, tabs, and combining marks.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/viewport.rs`:
+     - Import `grapheme_display_width` and `line_graphemes` from `scriptui_core` instead of `char_display_width`.
+     - In `render_editor_viewport` per-row text rendering:
+       - Build per-`char` `Style`s (`Vec<Style>`, length `line_char_len`) from `highlight_editor_line` `segments` (applying `.bg(bg_color)` when `seg.bg.is_none()`).
+       - Slice `line_text` over scalar `char` range `slice_start..slice_end` (`vl.char_start.min(line_char_len)..vl.char_end.min(line_char_len)`) and iterate `(rel_char_start, _rel_char_end, grapheme)` in `line_graphemes(visual_text_slice)`, using `style = char_styles.get(slice_start + rel_char_start).copied().unwrap_or(base_style)` and `w = grapheme_display_width(grapheme, display_col, tab_width)`:
+         - Zero-width cluster (`w == 0`): if `!grapheme.chars().any(char::is_control)`, append `grapheme` to `last_cell` when `Some(pos)`; `continue`.
+         - Past right edge (`display_col >= right_edge`): `break`.
+         - Tab (`grapheme == "\t"`): preserve `0..w` cell expansion and `vl.wrap_index == 0` `'│'` indent guides, updating `last_cell`.
+         - Fully visible grapheme (`display_col >= h_scroll && display_col.saturating_add(w) <= right_edge`):
+           - Preserve `'│'` indent guide rendering when `grapheme == " " && vl.wrap_index == 0 && vl.indent_guides.contains(&display_col)`.
+           - Otherwise set the leading cell symbol to `grapheme` with `style` and set continuation cells `1..w` to `""` with `style`, updating `last_cell`.
+         - Right-edge straddle (`w >= 2 && display_col >= h_scroll && display_col < right_edge && display_col.saturating_add(w) > right_edge`): fill visible cells `display_col..right_edge` with `" "` and `style`, setting `last_cell = None`.
+         - Left-edge straddle (`w >= 2 && display_col < h_scroll && display_col.saturating_add(w) > h_scroll`): fill visible cells `h_scroll..display_col.saturating_add(w).min(right_edge)` with `" "` and `style`, setting `last_cell = None`.
+         - Otherwise set `last_cell = None`, then advance `display_col += w`.
+     - In `render_editor_viewport` cursor overlay rendering:
+       - Resolve the grapheme in `line_graphemes(&line)` containing `head_pos.col` (`g_start <= head_pos.col && head_pos.col < g_end`) and compute `cursor_w` as `1` when `g != "\t" && g.chars().any(char::is_control)`, else `grapheme_display_width(g, vis_col, tab_width).max(1)` (defaulting to `1` at end-of-line).
+
+Must still work:
+  - `viewport_renders_gutter_gfm_heading_and_indent_guides`, `viewport_renders_multi_cursor_and_clamps_scroll`, `viewport_preserves_manual_scroll_when_follow_cursor_is_false`, `viewport_expands_tabs_and_aligns_cjk_wide_chars_and_cursor`, and `viewport_attaches_combining_marks_and_styles_wide_char_cursor_cells`.
+  - All existing `mouse.rs` and `tui_integration.rs` tests.
+
+Drops: none
+
+Tests:
+  - `viewport::tests::viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes` (`crates/scriptui-tui/src/viewport.rs`):
+    1. Full-fit rendering & 2-cell cursor styling (`line_numbers = false`, `soft_wrap = true`) in `TestBackend::new(12, 3)` on `"\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}a"`:
+       - `buf[(0, 0)].symbol() == "\u{2764}\u{FE0F}"`, `buf[(2, 0)].symbol() == "\u{1F1FA}\u{1F1F8}"`, `buf[(4, 0)].symbol() == "a"`.
+       - Cursor at `col 0` styles `(0, 0)` and `(1, 0)` with `cursor_bg` (and not `(2, 0)`); cursor at `col 2` styles `(2, 0)` and `(3, 0)` with `cursor_bg` (and not `(0, 0)` or `(4, 0)`); cursor at `col 4` styles `(4, 0)` with `cursor_bg`.
+    2. Intact ZWJ cluster symbol & subsequent cell alignment (`line_numbers = false`) in `TestBackend::new(12, 2)` on `"\u{1F469}\u{200D}\u{1F4BB}Z"` with cursor at `col 3` (`'Z'`):
+       - `buf[(0, 0)].symbol() == "\u{1F469}\u{200D}\u{1F4BB}"`, and at `z_x = grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4) as u16`, `buf[(z_x, 0)].symbol() == "Z"` with `bg == cursor_bg`.
+    3. Soft-wrap at narrow `TestBackend::new(5, 4)` (`line_numbers = false`, `soft_wrap = true`) on `"\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}x"`:
+       - Row 0 has `buf[(0, 0)].symbol() == "\u{2764}\u{FE0F}"`, `buf[(2, 0)].symbol() == "\u{1F1FA}\u{1F1F8}"`, `buf[(4, 0)].symbol() == " "`.
+       - Row 1 has `buf[(0, 1)].symbol() == "\u{2764}\u{FE0F}"`, `buf[(2, 1)].symbol() == "x"`.
+       - Zero cells in the buffer equal split fragments `"\u{2764}"`, `"\u{FE0F}"`, `"\u{1F1FA}"`, or `"\u{1F1F8}"`.
+    4. Left- and right-edge horizontal-scroll straddle in `soft_wrap = false`, `line_numbers = false` mode at `TestBackend::new(3, 2)` on `"\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}"` (`follow_cursor = false`):
+       - At `scroll_col = 0`: `buf[(0, 0)].symbol() == "\u{1F1FA}\u{1F1F8}"` and `buf[(2, 0)].symbol() == " "` (right-edge straddle blanked).
+       - At `scroll_col = 1`: `buf[(0, 0)].symbol() == " "` (left-edge straddle blanked) and `buf[(1, 0)].symbol() == "\u{2764}\u{FE0F}"`.
+       - `TestBackend::new(1, 1)` and `Rect::new(0, 0, 0, 0)` renders complete without panic.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'grapheme_display_width' crates/scriptui-tui/src/viewport.rs && grep -qE 'line_graphemes' crates/scriptui-tui/src/viewport.rs && grep -qE 'fn viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes' crates/scriptui-tui/src/viewport.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 27C: Preserve Whitespace + Combining-Mark Grapheme Clusters in Preview Word Splitting (`BUG-0063`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 27C: Partition `split_word_pieces` in `crates/scriptui-core/src/preview.rs` on extended Unicode grapheme cluster boundaries so whitespace + combining-mark clusters (`" \u{0301}"`) stay intact and never leave orphaned leading combining marks when wrapping Markdown text (Advances: BUG-0063).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/preview.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/preview.rs:1109-1208 (wrap_segments, split_word_pieces, trim_trailing_whitespace)
+  - crates/scriptui-core/src/preview.rs:1570-1688 (preview_wraps_and_truncates_grapheme_clusters_without_splitting)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change public signatures of `build_preview`, `PreviewDocument`, or `PreviewLine`.
+  - Do not modify `Cargo.toml` or `Cargo.lock`.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Markdown preview paragraph word splitting keeps extended Unicode grapheme clusters consisting of a whitespace character plus combining mark(s) (such as `" \u{0301}"`) together as non-whitespace grapheme units so `wrap_segments` never strips the base space and leaves an orphaned combining mark at line start.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/preview.rs` (`split_word_pieces`):
+     - Iterate extended grapheme clusters with byte offsets via `text.grapheme_indices(true)` (`unicode_segmentation::UnicodeSegmentation`) instead of `text.char_indices()`.
+     - Classify each grapheme cluster `g` as collapsible whitespace iff `g.chars().all(char::is_whitespace)`.
+     - Coalesce consecutive grapheme clusters sharing the same `in_ws` boolean into contiguous `&text[start..idx]` slices, returning empty `Vec` on empty `text`.
+     - Because `" \u{0301}"` contains non-whitespace `'\u{0301}'`, `g.chars().all(char::is_whitespace)` evaluates to `false`: plain spaces before or after `" \u{0301}"` split cleanly into separate whitespace pieces, while `" \u{0301}"` remains attached to its base space and is not dropped when `current_width == 0` in `wrap_segments`.
+
+Must still work:
+  - `preview_wraps_and_truncates_grapheme_clusters_without_splitting`, `preview_plain_paragraph_reflows_soft_breaks_and_honors_explicit_hard_breaks`, `preview_soft_break_in_blockquote_and_bullet_renders_on_new_lines`, `wide_table_shrinks_and_measures_display_width`, and all existing `scriptui-core` / `scriptui-tui` tests.
+
+Drops: none
+
+Tests:
+  - `preview::tests::preview_keeps_whitespace_combining_mark_graphemes_intact` (`crates/scriptui-core/src/preview.rs`):
+    1. Direct `split_word_pieces`:
+       - `split_word_pieces(" \u{0301}word") == vec![" \u{0301}word"]`.
+       - `split_word_pieces("alpha  \u{0301} beta") == vec!["alpha", " ", " \u{0301}", " ", "beta"]`.
+       - `split_word_pieces("alpha  \t beta") == vec!["alpha", "  \t ", "beta"]` and `split_word_pieces("").is_empty()`.
+    2. Direct `wrap_segments`:
+       - Single segment `" \u{0301}word"` at `max_width = 10` -> `vec![" \u{0301}word"]` (base space preserved; line does not start with `'\u{0301}'`).
+       - Single segment `"alpha  \u{0301}beta"` at `max_width = 6` -> `vec!["alpha", " \u{0301}beta"]`.
+       - Single segment `" \u{0301}"` at `max_width = 1` -> `vec![" \u{0301}"]`.
+    3. End-to-end `build_preview`:
+       - `build_preview("**alpha** \u{0301}beta\n", &theme, 5).plain_lines() == vec!["alpha", " \u{0301}beta"]`.
+       - `build_preview("alpha  \u{0301}beta\n", &theme, 6).plain_lines() == vec!["alpha", " \u{0301}beta"]`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'grapheme_indices\(true\)' crates/scriptui-core/src/preview.rs && grep -qE 'fn preview_keeps_whitespace_combining_mark_graphemes_intact' crates/scriptui-core/src/preview.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 27D: Positive Content Assertions in Narrow Status-Bar Right-Truncation Test (`TASK-0124`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 27D: Strengthen `status_bar_measures_and_truncates_wide_and_grapheme_text` subtest #4 in `crates/scriptui-tui/src/chrome.rs` with positive rendered-cell assertions across widths `38`, `40`, `41`, and `0..=3` so an empty right-truncation branch cannot pass (Advances: TASK-0124).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/chrome.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/chrome.rs:358-412 (render_status_bar right_width > total_width branch)
+  - crates/scriptui-tui/src/chrome.rs:839-940 (status_bar_measures_and_truncates_wide_and_grapheme_text)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not weaken or remove any existing assertions in `chrome.rs`.
+  - Do not change production `render_tab_bar` or `render_status_bar` behavior.
+
+[PRE_GATE]
+true
+
+[MUTATION_SPEC]
+Goal: Subtest #4 of `status_bar_measures_and_truncates_wide_and_grapheme_text` positively verifies the exact truncated telemetry prefix and intact emoji/flag grapheme cells rendered by the `right_width > total_width` branch across narrow and ultra-narrow widths, ensuring an empty or blank status bar fails the test.
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/chrome.rs` (`chrome::tests::status_bar_measures_and_truncates_wide_and_grapheme_text`, subtest #4):
+     - Keep `narrow_state` configured with `theme.name = "\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}テーマ".to_string()` (`right_text` prefix `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ "` = 37 cols, flag = 2 cols at `37..39`, VS16 heart = 2 cols at `39..41`, total `right_width == 48`) and retain the negative split-grapheme checks (`"\u{1F1FA}"`, `"\u{1F1F8}"`, `"\u{2764}"`, `"\u{FE0F}"`) across narrow renders.
+     - Add positive cell assertions for:
+       - `Rect::new(0, 0, 38, 1)` (truncation boundary inside the 2-column flag): cells `0..37` concatenate to `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ "` and cell `37` equals `" "`.
+       - `Rect::new(0, 0, 40, 1)` (flag fits in `37..39`, truncation boundary inside the 2-column VS16 heart): cells `0..37` concatenate to `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ "`, cell `37` equals `"\u{1F1FA}\u{1F1F8}"`, and cell `39` equals `" "`.
+       - `Rect::new(0, 0, 41, 1)` (both flag and VS16 heart fit): cells `0..37` concatenate to `"Ln 1, Col 1 │ WRAP │ SPC 4 │ en_US │ "`, cell `37` equals `"\u{1F1FA}\u{1F1F8}"`, and cell `39` equals `"\u{2764}\u{FE0F}"`.
+       - Ultra-narrow widths `0, 1, 2, 3`: width `0` returns empty `Vec`, width `1` renders `vec!["L"]`, width `2` concatenates to `"Ln"`, and width `3` concatenates to `"Ln "`.
+
+Must still work:
+  - Subtests #1–#3 of `status_bar_measures_and_truncates_wide_and_grapheme_text` and all other `chrome.rs` tests.
+
+Drops: none
+
+Tests:
+  - `chrome::tests::status_bar_measures_and_truncates_wide_and_grapheme_text` (`crates/scriptui-tui/src/chrome.rs`): subtest #4 verifies both positive rendered content and absence of split grapheme fragments at widths `38`, `40`, `41`, and `0..=3`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn status_bar_measures_and_truncates_wide_and_grapheme_text' crates/scriptui-tui/src/chrome.rs && grep -qE 'Rect::new\(0, 0, 41, 1\)' crates/scriptui-tui/src/chrome.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 27E: Re-Stamp `CHANGELOG.md` `[0.1.0]` Date to `2026-12-02` & Record Grapheme Alignment
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 27E: Re-stamp `CHANGELOG.md` `[0.1.0]` release date to `2026-12-02` and update the `0.1.0` `### Added` summary to reflect extended Unicode grapheme-cluster display-width handling across editor layout/viewport, chrome, preview, and modals.
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - CHANGELOG.md:1-26 (Keep a Changelog structure, [Unreleased], [0.1.0], and footer links)
+  - README.md:1-220 (user-facing documented features)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not remove `## [Unreleased]`, `[Unreleased]` / `[0.1.0]` comparison links, or any documented feature bullet in `CHANGELOG.md`.
+  - Do not claim any feature not documented in `README.md` or implemented in the workspace.
+
+[PRE_GATE]
+grep -qE '^## \[0\.1\.0\] - ' CHANGELOG.md
+
+[MUTATION_SPEC]
+Goal: `CHANGELOG.md` carries the `2026-12-02` release date on `## [0.1.0]` and accurately summarizes `v0.1.0`'s extended Unicode grapheme-cluster display-width wrapping, truncation, and sizing across the editor, chrome, preview, and overlays.
+
+Contract & Behavior:
+  1. `CHANGELOG.md`:
+     - Update line `## [0.1.0] - 2026-12-01` to exact heading `## [0.1.0] - 2026-12-02`.
+     - Under `### Added` in `[0.1.0]`, refine the existing bullets so extended Unicode grapheme-cluster display-width handling is explicitly noted across:
+       - editor soft word wrapping, cell mapping, and viewport rendering,
+       - tab bar and status bar truncation/padding,
+       - live GFM preview wrapping and table truncation, and
+       - inline overlays plus spellcheck/confirm modal sizing.
+     - Keep `# Changelog`, `## [Unreleased]`, `### Added`, all remaining `[0.1.0]` feature bullets, and the `[Unreleased]` / `[0.1.0]` link reference definitions intact.
+
+Must still work:
+  - Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0 structure (`# Changelog`, `## [Unreleased]`, `## [0.1.0] - 2026-12-02`, `### Added`, footer comparison links).
+  - Workspace base gate passes cleanly.
+
+Drops: none
+
+Tests:
+  - Docs-only step; `POST_GATE` verifies exact headings, `2026-12-02` release date, grapheme-cluster wording, and comparison links alongside the workspace base gate.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qx '# Changelog' CHANGELOG.md && grep -qx '## \[Unreleased\]' CHANGELOG.md && grep -qx '## \[0.1.0\] - 2026-12-02' CHANGELOG.md && grep -qx '### Added' CHANGELOG.md && grep -qE 'grapheme-cluster' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
 
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
