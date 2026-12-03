@@ -65,6 +65,11 @@ pushed = true
 external_id = "FEAT-0004"
 
 [[external_tasks]]
+external_id = "STEPS-scriptui_core"
+title = "Completed 1 implementation step"
+status = "complete"
+
+[[external_tasks]]
 external_id = "FEAT-0003"
 title = "Headless Ropey multi-buffer editor with transactional undo/redo, multi-cursor selections, and regex find/replace"
 status = "pending"
