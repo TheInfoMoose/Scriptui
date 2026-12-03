@@ -1,6 +1,7 @@
 use crate::buffer::DocumentBuffer;
 use crate::selection::Position;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VisualLine {
@@ -148,10 +149,37 @@ pub fn char_display_width(ch: char, col_cells: usize, tab_width: usize) -> usize
     }
 }
 
+pub fn grapheme_display_width(grapheme: &str, col_cells: usize, tab_width: usize) -> usize {
+    if grapheme == "\t" {
+        let step = tab_width.max(1);
+        step - (col_cells % step)
+    } else if grapheme.is_empty() || grapheme.chars().any(char::is_control) {
+        0
+    } else {
+        UnicodeWidthStr::width(grapheme)
+    }
+}
+
+pub fn line_graphemes(line: &str) -> impl Iterator<Item = (usize, usize, &str)> + '_ {
+    let mut char_cursor = 0usize;
+    line.graphemes(true).map(move |grapheme| {
+        let char_start = char_cursor;
+        let char_end = char_start + grapheme.chars().count();
+        char_cursor = char_end;
+        (char_start, char_end, grapheme)
+    })
+}
+
+fn byte_index_at_char(line: &str, char_idx: usize) -> usize {
+    line.char_indices()
+        .nth(char_idx)
+        .map_or(line.len(), |(byte_idx, _)| byte_idx)
+}
+
 pub fn line_display_width(line: &str, tab_width: usize) -> usize {
     let mut col = 0usize;
-    for ch in line.chars() {
-        col += char_display_width(ch, col, tab_width);
+    for (_, _, grapheme) in line_graphemes(line) {
+        col += grapheme_display_width(grapheme, col, tab_width);
     }
     col
 }
@@ -162,13 +190,18 @@ pub fn logical_col_to_display_col(
     logical_col: usize,
     tab_width: usize,
 ) -> usize {
+    if logical_col <= char_start {
+        return 0;
+    }
+    let start_byte = byte_index_at_char(line, char_start);
+    let slice = &line[start_byte..];
+    let target_rel = logical_col - char_start;
     let mut col = 0usize;
-    for ch in line
-        .chars()
-        .skip(char_start)
-        .take(logical_col.saturating_sub(char_start))
-    {
-        col += char_display_width(ch, col, tab_width);
+    for (rel_start, rel_end, grapheme) in line_graphemes(slice) {
+        if rel_start >= target_rel || target_rel < rel_end {
+            break;
+        }
+        col += grapheme_display_width(grapheme, col, tab_width);
     }
     col
 }
@@ -180,16 +213,17 @@ pub fn display_col_to_logical_col(
     target_cell_col: usize,
     tab_width: usize,
 ) -> usize {
+    if char_end <= char_start {
+        return char_end;
+    }
+    let start_byte = byte_index_at_char(line, char_start);
+    let end_byte = byte_index_at_char(line, char_end);
+    let slice = &line[start_byte..end_byte];
     let mut cell_col = 0usize;
-    for (offset, ch) in line
-        .chars()
-        .skip(char_start)
-        .take(char_end.saturating_sub(char_start))
-        .enumerate()
-    {
-        let w = char_display_width(ch, cell_col, tab_width);
+    for (rel_start, _rel_end, grapheme) in line_graphemes(slice) {
+        let w = grapheme_display_width(grapheme, cell_col, tab_width);
         if target_cell_col < cell_col + w {
-            return char_start + offset;
+            return char_start + rel_start;
         }
         cell_col += w;
     }
@@ -207,7 +241,8 @@ pub fn compute_wrapped_layout(
 
     for line_idx in 0..buf.len_lines() {
         let line = buf.line_text(line_idx).unwrap_or_default();
-        let chars: Vec<char> = line.chars().collect();
+        let graphemes: Vec<(usize, usize, &str)> = line_graphemes(&line).collect();
+        let total_chars = graphemes.last().map_or(0, |&(_, end, _)| end);
         let guides = compute_indent_guides(&line, tab_width);
 
         if !soft_wrap || line_display_width(&line, tab_width) <= width {
@@ -215,45 +250,45 @@ pub fn compute_wrapped_layout(
                 logical_line: line_idx,
                 wrap_index: 0,
                 char_start: 0,
-                char_end: chars.len(),
+                char_end: total_chars,
                 indent_guides: guides,
             });
             continue;
         }
 
-        let mut start = 0usize;
+        let mut start_g = 0usize;
         let mut wrap_index = 0usize;
-        while start < chars.len() {
-            let mut idx = start;
+        while start_g < graphemes.len() {
+            let mut g_idx = start_g;
             let mut cell_width = 0usize;
-            while idx < chars.len() {
-                let ch_width = char_display_width(chars[idx], cell_width, tab_width);
-                if cell_width + ch_width > width {
-                    if idx == start {
-                        idx += 1;
+            while g_idx < graphemes.len() {
+                let g_width = grapheme_display_width(graphemes[g_idx].2, cell_width, tab_width);
+                if cell_width + g_width > width {
+                    if g_idx == start_g {
+                        g_idx += 1;
                     }
                     break;
                 }
-                cell_width += ch_width;
-                idx += 1;
+                cell_width += g_width;
+                g_idx += 1;
             }
-            let max_end = idx;
-            let end = if max_end == chars.len() {
-                max_end
-            } else if let Some(ws) = (start..max_end)
+            let max_end_g = g_idx;
+            let end_g = if max_end_g == graphemes.len() {
+                max_end_g
+            } else if let Some(ws_g) = (start_g..max_end_g)
                 .rev()
-                .find(|&i| chars[i] == ' ' || chars[i] == '\t')
+                .find(|&i| graphemes[i].2 == " " || graphemes[i].2 == "\t")
             {
-                ws + 1
+                ws_g + 1
             } else {
-                max_end
+                max_end_g
             };
 
             visual_lines.push(VisualLine {
                 logical_line: line_idx,
                 wrap_index,
-                char_start: start,
-                char_end: end,
+                char_start: graphemes[start_g].0,
+                char_end: graphemes[end_g - 1].1,
                 indent_guides: if wrap_index == 0 {
                     guides.clone()
                 } else {
@@ -261,7 +296,7 @@ pub fn compute_wrapped_layout(
                 },
             });
 
-            start = end;
+            start_g = end_g;
             wrap_index += 1;
         }
     }
@@ -486,5 +521,123 @@ mod tests {
             wrapped_layout.visual_cells_to_logical(&wrapped_buf, 1, 2, 4),
             Position { line: 0, col: 4 }
         );
+    }
+
+    #[test]
+    fn grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks() {
+        // 1. grapheme_display_width and line_display_width
+        assert_eq!(grapheme_display_width("\u{2764}\u{FE0F}", 0, 4), 2);
+        assert_eq!(grapheme_display_width("\u{1F1FA}\u{1F1F8}", 0, 4), 2);
+        assert_eq!(grapheme_display_width("e\u{0301}", 0, 4), 1);
+        assert_eq!(grapheme_display_width("\u{0301}", 0, 4), 0);
+        assert_eq!(grapheme_display_width("\t", 1, 4), 3);
+        assert_eq!(grapheme_display_width("\u{0007}", 0, 4), 0);
+        assert_eq!(
+            line_display_width("\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}e\u{0301}", 4),
+            5
+        );
+
+        // 2. Soft-wrap on VS16 hearts at viewport_width = 5
+        let hearts = "\u{2764}\u{FE0F}".repeat(4);
+        let hearts_buf = DocumentBuffer::from_str_content(&hearts);
+        let hearts_layout = compute_wrapped_layout(&hearts_buf, 5, true, 4);
+        assert_eq!(hearts_layout.len_visual_lines(), 2);
+        assert_eq!(
+            (
+                hearts_layout.visual_lines[0].char_start,
+                hearts_layout.visual_lines[0].char_end
+            ),
+            (0, 4)
+        );
+        assert_eq!(
+            (
+                hearts_layout.visual_lines[1].char_start,
+                hearts_layout.visual_lines[1].char_end
+            ),
+            (4, 8)
+        );
+
+        // 3. Multi-scalar grapheme preservation at odd widths and viewport_width = 1
+        let flags = "\u{1F1FA}\u{1F1F8}".repeat(3);
+        let flags_buf = DocumentBuffer::from_str_content(&flags);
+        let flags_layout = compute_wrapped_layout(&flags_buf, 5, true, 4);
+        assert_eq!(flags_layout.len_visual_lines(), 2);
+        assert_eq!(
+            (
+                flags_layout.visual_lines[0].char_start,
+                flags_layout.visual_lines[0].char_end
+            ),
+            (0, 4)
+        );
+        assert_eq!(
+            (
+                flags_layout.visual_lines[1].char_start,
+                flags_layout.visual_lines[1].char_end
+            ),
+            (4, 6)
+        );
+
+        let mixed = "\u{1F1FA}\u{1F1F8}\u{1F469}\u{200D}\u{1F4BB}a";
+        let mixed_buf = DocumentBuffer::from_str_content(mixed);
+        let mixed_layout = compute_wrapped_layout(&mixed_buf, 1, true, 4);
+        assert_eq!(mixed_layout.len_visual_lines(), 3);
+        assert_eq!(
+            (
+                mixed_layout.visual_lines[0].char_start,
+                mixed_layout.visual_lines[0].char_end
+            ),
+            (0, 2)
+        );
+        assert_eq!(
+            (
+                mixed_layout.visual_lines[1].char_start,
+                mixed_layout.visual_lines[1].char_end
+            ),
+            (2, 5)
+        );
+        assert_eq!(
+            (
+                mixed_layout.visual_lines[2].char_start,
+                mixed_layout.visual_lines[2].char_end
+            ),
+            (5, 6)
+        );
+
+        let combining_ws = "alpha \u{0301}beta";
+        let combining_ws_buf = DocumentBuffer::from_str_content(combining_ws);
+        let combining_ws_layout = compute_wrapped_layout(&combining_ws_buf, 7, true, 4);
+        for vl in &combining_ws_layout.visual_lines {
+            assert_ne!(vl.char_start, 6);
+            assert_ne!(vl.char_end, 6);
+        }
+
+        // 4. Bidirectional cell mapping
+        let map_text = "\u{2764}\u{FE0F}\u{1F1FA}\u{1F1F8}e\u{0301}x";
+        let map_buf = DocumentBuffer::from_str_content(map_text);
+        let map_layout = compute_wrapped_layout(&map_buf, 20, true, 4);
+        for (col, expected_cell) in [
+            (0, 0),
+            (1, 0),
+            (2, 2),
+            (3, 2),
+            (4, 4),
+            (5, 4),
+            (6, 5),
+            (7, 6),
+        ] {
+            assert_eq!(
+                map_layout.logical_to_visual_cells(&map_buf, Position { line: 0, col }, 4),
+                (0, expected_cell)
+            );
+        }
+        for (cell, expected_col) in [(0, 0), (1, 0), (2, 2), (3, 2), (4, 4), (5, 6), (99, 7)] {
+            assert_eq!(
+                map_layout.visual_cells_to_logical(&map_buf, 0, cell, 4),
+                Position {
+                    line: 0,
+                    col: expected_col
+                }
+            );
+        }
     }
 }

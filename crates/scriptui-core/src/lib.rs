@@ -34,7 +34,8 @@ pub use indent::{
 pub use keymap::{Action, KeyChord, KeyCode, KeyModifiers, Keymap};
 pub use layout::{
     char_display_width, compute_indent_guides, compute_wrapped_layout, display_col_to_logical_col,
-    line_display_width, logical_col_to_display_col, VisualLine, WrappedLayout,
+    grapheme_display_width, line_display_width, line_graphemes, logical_col_to_display_col,
+    VisualLine, WrappedLayout,
 };
 pub use markdown::{parse_gfm, CodeBlockRegion, GfmDocument, MdSpan, MdTokenKind};
 pub use preview::{build_preview, PreviewDocument, PreviewLine};
