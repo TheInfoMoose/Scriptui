@@ -1174,18 +1174,18 @@ fn wrap_segments(segments: &[StyledSegment], max_width: usize) -> Vec<Vec<Styled
 
 fn split_word_pieces(text: &str) -> Vec<&str> {
     let mut pieces = Vec::new();
-    let mut iter = text.char_indices();
-    let Some((mut start, first_ch)) = iter.next() else {
+    let mut iter = text.grapheme_indices(true);
+    let Some((mut start, first_grapheme)) = iter.next() else {
         return pieces;
     };
-    let mut in_ws = first_ch.is_whitespace();
+    let mut in_ws = first_grapheme.chars().all(char::is_whitespace);
 
-    for (idx, ch) in iter {
-        let ch_ws = ch.is_whitespace();
-        if ch_ws != in_ws {
+    for (idx, grapheme) in iter {
+        let grapheme_ws = grapheme.chars().all(char::is_whitespace);
+        if grapheme_ws != in_ws {
             pieces.push(&text[start..idx]);
             start = idx;
-            in_ws = ch_ws;
+            in_ws = grapheme_ws;
         }
     }
     pieces.push(&text[start..]);
@@ -1684,5 +1684,59 @@ mod tests {
                 "table border/row width mismatch: expected {top_width}, got {w} for line: {line:?}"
             );
         }
+    }
+
+    #[test]
+    fn preview_keeps_whitespace_combining_mark_graphemes_intact() {
+        let make_seg = |text: &str| StyledSegment {
+            text: text.to_string(),
+            fg: RgbColor {
+                r: 255,
+                g: 255,
+                b: 255,
+            },
+            bg: None,
+            flags: StyleFlags::default(),
+        };
+        let join_lines = |wrapped: &[Vec<StyledSegment>]| -> Vec<String> {
+            wrapped
+                .iter()
+                .map(|line| line.iter().map(|s| s.text.as_str()).collect())
+                .collect()
+        };
+
+        // 1. Direct split_word_pieces
+        assert_eq!(split_word_pieces(" \u{0301}word"), vec![" \u{0301}word"]);
+        assert_eq!(
+            split_word_pieces("alpha  \u{0301} beta"),
+            vec!["alpha", " ", " \u{0301}", " ", "beta"]
+        );
+        assert_eq!(
+            split_word_pieces("alpha  \t beta"),
+            vec!["alpha", "  \t ", "beta"]
+        );
+        assert!(split_word_pieces("").is_empty());
+
+        // 2. Direct wrap_segments
+        let wrapped_leading = join_lines(&wrap_segments(&[make_seg(" \u{0301}word")], 10));
+        assert_eq!(wrapped_leading, vec![" \u{0301}word"]);
+        assert!(!wrapped_leading[0].starts_with('\u{0301}'));
+
+        let wrapped_mid = join_lines(&wrap_segments(&[make_seg("alpha  \u{0301}beta")], 6));
+        assert_eq!(wrapped_mid, vec!["alpha", " \u{0301}beta"]);
+
+        let wrapped_single = join_lines(&wrap_segments(&[make_seg(" \u{0301}")], 1));
+        assert_eq!(wrapped_single, vec![" \u{0301}"]);
+
+        // 3. End-to-end build_preview at width = 20
+        let theme = default_theme().expect("default theme");
+        assert_eq!(
+            build_preview("**abcdefghij01234567** \u{0301}beta\n", &theme, 20).plain_lines(),
+            vec!["abcdefghij01234567", " \u{0301}beta"]
+        );
+        assert_eq!(
+            build_preview("abcdefghij01234567  \u{0301}beta\n", &theme, 20).plain_lines(),
+            vec!["abcdefghij01234567", " \u{0301}beta"]
+        );
     }
 }
