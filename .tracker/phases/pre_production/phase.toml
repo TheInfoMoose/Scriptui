@@ -30,5 +30,5 @@ type = "rust_crate"
 path = "domains/scriptui_tui"
 
 [summary]
-total_items = 201
+total_items = 202
 completed_items = 180

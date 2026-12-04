@@ -20,7 +20,7 @@
 - **Coder (Neon Medium `/goal` -> Neon High `/boost` or Strike-1 retry)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 28):** Re-stage deferred STEP 27C (`BUG-0063`, `TASK-0127`, `TASK-0130`) to preserve whitespace + combining-mark grapheme clusters in Markdown preview word splitting with `width = 20` end-to-end wrap tests, and re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-03` for the `v0.1.0` release cut.
+**Phase goal (Phase 29):** Re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-04` and execute the `[USER]` `v0.1.0` release cut (push `master`, create and push annotated tag `v0.1.0`, and verify GitHub Release tarballs and SHA256 checksums).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,8 +28,8 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 28A** | `/goal` | preview | `crates/scriptui-core/src/preview.rs` | — |
-| 2 | **STEP 28B** | `/goal` | docs | `CHANGELOG.md` | STEP 28A |
+| 1 | **STEP 29A** | `/goal` | docs | `CHANGELOG.md` | — |
+| 2 | **[USER] 29B** | — | Push `master`, tag `v0.1.0`, and verify GitHub Release assets | `git tag v0.1.0`, `.github/workflows/release.yml` | STEP 29A |
 
 ### Completed
 
@@ -139,6 +139,8 @@
 | **STEP 27B** | Done (`a700920`) | `/goal` | tui | `crates/scriptui-tui/src/viewport.rs` |
 | **STEP 27D** | Done (`a3458c3`) | `/goal` | tui | `crates/scriptui-tui/src/chrome.rs` |
 | **STEP 27E** | Done (`66974d2`) | `/goal` | docs | `CHANGELOG.md` |
+| **STEP 28A** | Done (`8f0d524`) | `/goal` | preview | `crates/scriptui-core/src/preview.rs` |
+| **STEP 28B** | Done (`097a8a2`) | `/goal` | docs | `CHANGELOG.md` |
 
 ### Future phases
 
@@ -4361,3 +4363,65 @@ cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warni
 [HALT_INVARIANT]
 Halt immediately after POST_GATE exits 0 and report verification status.
 ```
+
+---
+
+## Phase 29 Step Blocks
+
+### STEP 29A: Re-Stamp `CHANGELOG.md` `[0.1.0]` Date to `2026-12-04`
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 29A: Re-stamp `CHANGELOG.md` `[0.1.0]` release date from `2026-12-03` to `2026-12-04` to match the `v0.1.0` release cut date.
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - CHANGELOG.md:1-26 (Keep a Changelog headings, [0.1.0] entry, and footer links)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not remove or alter `## [Unreleased]`, `### Added`, any existing feature bullet, or the `[Unreleased]` / `[0.1.0]` comparison links.
+
+[PRE_GATE]
+grep -qx '## \[0\.1\.0\] - 2026-12-03' CHANGELOG.md
+
+[MUTATION_SPEC]
+Goal: `CHANGELOG.md` carries the exact `2026-12-04` release date on `## [0.1.0]` so the changelog matches the `v0.1.0` annotated tag date.
+
+Contract & Behavior:
+  1. `CHANGELOG.md`:
+     - Update heading `## [0.1.0] - 2026-12-03` to exact line `## [0.1.0] - 2026-12-04`.
+     - Preserve all other lines (`# Changelog`, `## [Unreleased]`, `### Added`, all `[0.1.0]` bullets, and footer reference links) unchanged.
+
+Must still work:
+  - Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0 structure (`# Changelog`, `## [Unreleased]`, `## [0.1.0] - 2026-12-04`, `### Added`, footer comparison links).
+  - Workspace base gate passes cleanly.
+
+Drops: none
+
+Tests:
+  - Docs-only step; `POST_GATE` verifies exact headings, `2026-12-04` release date, grapheme-cluster wording, and comparison links alongside the workspace base gate.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qx '# Changelog' CHANGELOG.md && grep -qx '## \[Unreleased\]' CHANGELOG.md && grep -qx '## \[0\.1\.0\] - 2026-12-04' CHANGELOG.md && grep -qx '### Added' CHANGELOG.md && grep -qE 'grapheme-cluster' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### [USER] 29B: Push `master`, Tag `v0.1.0`, and Verify GitHub Release Assets
+
+Operator action after `STEP 29A` is committed:
+1. Optional pre-tag real-terminal verification (`TASK-0064`): run the 5 checks in `docs/functional-verification-matrix.md` (`## 5. [USER] Real-Terminal Checklist`).
+2. Push `master` and verify GitHub Actions `CI` (`.github/workflows/ci.yml`) is green.
+3. Create and push the annotated release tag:
+   ```bash
+   git tag -a v0.1.0 -m "ScripTUI v0.1.0"
+   git push origin v0.1.0
+   ```
+4. Confirm `.github/workflows/release.yml` publishes the `v0.1.0` GitHub Release with both `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` tarballs and matching `.sha256` checksum files.
