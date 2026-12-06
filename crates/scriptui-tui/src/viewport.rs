@@ -33,6 +33,26 @@ pub fn ensure_cursor_visible(
     total_visual_lines: usize,
     soft_wrap: bool,
 ) {
+    ensure_cursor_visible_with_width(
+        scroll_line,
+        scroll_col,
+        cursor_visual,
+        1,
+        viewport_size,
+        total_visual_lines,
+        soft_wrap,
+    );
+}
+
+pub fn ensure_cursor_visible_with_width(
+    scroll_line: &mut usize,
+    scroll_col: &mut usize,
+    cursor_visual: (usize, usize),
+    cursor_width: usize,
+    viewport_size: (usize, usize),
+    total_visual_lines: usize,
+    soft_wrap: bool,
+) {
     let (cursor_visual_row, cursor_visual_col) = cursor_visual;
     let (viewport_height, viewport_width) = viewport_size;
     let max_scroll_line = total_visual_lines.saturating_sub(1);
@@ -51,12 +71,39 @@ pub fn ensure_cursor_visible(
         *scroll_col = 0;
     } else {
         let width = viewport_width.max(1);
+        let effective_cursor_w = cursor_width.max(1).min(width);
         if cursor_visual_col < *scroll_col {
             *scroll_col = cursor_visual_col;
-        } else if cursor_visual_col >= scroll_col.saturating_add(width) {
-            *scroll_col = cursor_visual_col.saturating_add(1).saturating_sub(width);
+        } else if cursor_visual_col.saturating_add(effective_cursor_w)
+            > scroll_col.saturating_add(width)
+        {
+            *scroll_col = cursor_visual_col
+                .saturating_add(effective_cursor_w)
+                .saturating_sub(width);
         }
     }
+}
+
+fn cursor_grapheme_width(
+    doc: &DocumentBuffer,
+    line: usize,
+    col: usize,
+    vis_col: usize,
+    tab_width: usize,
+) -> usize {
+    doc.line_text(line)
+        .and_then(|line_text| {
+            line_graphemes(&line_text)
+                .find(|&(g_start, g_end, _)| g_start <= col && col < g_end)
+                .map(|(_, _, g)| {
+                    if g != "\t" && g.chars().any(char::is_control) {
+                        1
+                    } else {
+                        grapheme_display_width(g, vis_col, tab_width).max(1)
+                    }
+                })
+        })
+        .unwrap_or(1)
 }
 
 fn char_range_on_line(
@@ -143,10 +190,18 @@ pub fn render_editor_viewport(
     {
         let active = state.buffers.active_mut();
         if follow_cursor {
-            ensure_cursor_visible(
+            let cursor_w = cursor_grapheme_width(
+                &active.document,
+                primary_pos.line,
+                primary_pos.col,
+                cursor_visual.1,
+                tab_width,
+            );
+            ensure_cursor_visible_with_width(
                 &mut active.scroll_line,
                 &mut active.scroll_col,
                 cursor_visual,
+                cursor_w,
                 (text_area.height as usize, text_area.width as usize),
                 total_visual_lines,
                 soft_wrap,
@@ -438,21 +493,13 @@ pub fn render_editor_viewport(
         if vis_col < h_scroll || vis_col >= h_scroll.saturating_add(visible_width) {
             continue;
         }
-        let cursor_w = active
-            .document
-            .line_text(head_pos.line)
-            .and_then(|line| {
-                line_graphemes(&line)
-                    .find(|&(g_start, g_end, _)| g_start <= head_pos.col && head_pos.col < g_end)
-                    .map(|(_, _, g)| {
-                        if g != "\t" && g.chars().any(char::is_control) {
-                            1
-                        } else {
-                            grapheme_display_width(g, vis_col, tab_width).max(1)
-                        }
-                    })
-            })
-            .unwrap_or(1);
+        let cursor_w = cursor_grapheme_width(
+            &active.document,
+            head_pos.line,
+            head_pos.col,
+            vis_col,
+            tab_width,
+        );
         let screen_x = text_area.x.saturating_add((vis_col - h_scroll) as u16);
         let screen_y = text_area.y.saturating_add((vis_row - scroll_line) as u16);
         let cursor_end_x = screen_x
@@ -473,7 +520,8 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
     use scriptui_core::{
-        select_all_occurrences, AppConfig, DocumentBuffer, Position, SearchQuery, SelectionSet,
+        select_all_occurrences, AppConfig, DocumentBuffer, Position, SearchQuery, Selection,
+        SelectionSet,
     };
 
     use super::*;
@@ -827,10 +875,9 @@ mod tests {
             })
             .expect("draw zwj viewport");
         let zwj_buf = zwj_terminal.backend().buffer();
-        let z_x = grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4) as u16;
         assert_eq!(zwj_buf[(0, 0)].symbol(), "\u{1F469}\u{200D}\u{1F4BB}");
-        assert_eq!(zwj_buf[(z_x, 0)].symbol(), "Z");
-        assert_eq!(zwj_buf[(z_x, 0)].bg, zwj_cursor_bg);
+        assert_eq!(zwj_buf[(2, 0)].symbol(), "Z");
+        assert_eq!(zwj_buf[(2, 0)].bg, zwj_cursor_bg);
 
         // 3. Soft-wrap at narrow width without splitting grapheme clusters.
         let mut wrap_state = EditorState::new(base_config).expect("wrap state");
@@ -866,8 +913,17 @@ mod tests {
             ..AppConfig::default()
         };
         let mut hscroll_state = EditorState::new(hscroll_config).expect("hscroll state");
-        hscroll_state.buffers.active_mut().document =
-            DocumentBuffer::from_str_content("\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}");
+        {
+            let active = hscroll_state.buffers.active_mut();
+            active.document =
+                DocumentBuffer::from_str_content("\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}");
+            active
+                .document
+                .set_selection(SelectionSet::from_ranges(vec![Selection::new(0, 4)]));
+        }
+        let selection_bg = rgb_to_color(hscroll_state.theme.palette.selection_bg);
+        let base_bg = rgb_to_color(hscroll_state.theme.palette.background);
+        assert_ne!(selection_bg, base_bg);
         let mut hscroll_terminal = Terminal::new(TestBackend::new(3, 2)).expect("hscroll terminal");
 
         hscroll_state.buffers.active_mut().scroll_col = 0;
@@ -880,6 +936,7 @@ mod tests {
         let buf0 = hscroll_terminal.backend().buffer();
         assert_eq!(buf0[(0, 0)].symbol(), "\u{1F1FA}\u{1F1F8}");
         assert_eq!(buf0[(2, 0)].symbol(), " ");
+        assert_eq!(buf0[(2, 0)].bg, selection_bg);
 
         hscroll_state.buffers.active_mut().scroll_col = 1;
         hscroll_terminal
@@ -890,6 +947,7 @@ mod tests {
             .expect("draw hscroll_col=1");
         let buf1 = hscroll_terminal.backend().buffer();
         assert_eq!(buf1[(0, 0)].symbol(), " ");
+        assert_eq!(buf1[(0, 0)].bg, selection_bg);
         assert_eq!(buf1[(1, 0)].symbol(), "\u{2764}\u{FE0F}");
 
         let mut tiny_terminal = Terminal::new(TestBackend::new(1, 1)).expect("tiny terminal");
@@ -901,5 +959,91 @@ mod tests {
                     render_editor_viewport(frame, Rect::new(0, 0, 0, 0), &mut hscroll_state, false);
             })
             .expect("draw 1x1 and 0x0 areas without panic");
+    }
+
+    #[test]
+    fn nowrap_wide_cursor_at_right_edge_scrolls_to_keep_full_grapheme_visible() {
+        let nowrap_config = AppConfig {
+            line_numbers: false,
+            soft_wrap: false,
+            ..AppConfig::default()
+        };
+
+        // 1 & 2. 3x2 NOWRAP right-edge check for VS16 emoji, CJK, and ZWJ grapheme.
+        for (content, expected_symbol) in [
+            ("ab\u{2764}\u{FE0F}", "\u{2764}\u{FE0F}"),
+            ("ab漢", "漢"),
+            ("ab\u{1F469}\u{200D}\u{1F4BB}", "\u{1F469}\u{200D}\u{1F4BB}"),
+        ] {
+            let mut state = EditorState::new(nowrap_config.clone()).expect("editor state");
+            {
+                let active = state.buffers.active_mut();
+                active.document = DocumentBuffer::from_str_content(content);
+                let offset = active
+                    .document
+                    .position_to_char(Position { line: 0, col: 2 });
+                active.document.set_selection(SelectionSet::point(offset));
+            }
+            let cursor_bg = rgb_to_color(state.theme.palette.cursor_bg);
+            let mut terminal = Terminal::new(TestBackend::new(3, 2)).expect("3x2 terminal");
+            let mut buf = ratatui::buffer::Buffer::empty(Rect::default());
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    let _ = render_editor_viewport(frame, area, &mut state, true);
+                    buf = frame.buffer_mut().clone();
+                })
+                .expect("draw 3x2 nowrap viewport");
+
+            assert_eq!(state.buffers.active().scroll_col, 1);
+            assert_eq!(buf[(0, 0)].symbol(), "b");
+            assert_eq!(buf[(1, 0)].symbol(), expected_symbol);
+            assert_eq!(buf[(1, 0)].bg, cursor_bg);
+            assert_eq!(buf[(2, 0)].bg, cursor_bg);
+        }
+
+        // 3. Narrowest degenerate size 1x1 clamps cursor width to 1 without overshooting.
+        let mut tiny_state = EditorState::new(nowrap_config.clone()).expect("tiny state");
+        {
+            let active = tiny_state.buffers.active_mut();
+            active.document = DocumentBuffer::from_str_content("ab\u{2764}\u{FE0F}");
+            let offset = active
+                .document
+                .position_to_char(Position { line: 0, col: 2 });
+            active.document.set_selection(SelectionSet::point(offset));
+        }
+        let mut tiny_terminal = Terminal::new(TestBackend::new(1, 1)).expect("1x1 terminal");
+        tiny_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut tiny_state, true);
+            })
+            .expect("draw 1x1 nowrap viewport");
+        assert_eq!(tiny_state.buffers.active().scroll_col, 2);
+
+        // 4. Long-line horizontal scroll keeps full flag grapheme visible at right edge.
+        let mut long_state = EditorState::new(nowrap_config).expect("long state");
+        {
+            let active = long_state.buffers.active_mut();
+            active.document = DocumentBuffer::from_str_content("abcdefghij\u{1F1FA}\u{1F1F8}xyz");
+            let offset = active
+                .document
+                .position_to_char(Position { line: 0, col: 10 });
+            active.document.set_selection(SelectionSet::point(offset));
+        }
+        let long_cursor_bg = rgb_to_color(long_state.theme.palette.cursor_bg);
+        let mut long_terminal = Terminal::new(TestBackend::new(5, 2)).expect("5x2 terminal");
+        let mut long_buf = ratatui::buffer::Buffer::empty(Rect::default());
+        long_terminal
+            .draw(|frame| {
+                let area = frame.area();
+                let _ = render_editor_viewport(frame, area, &mut long_state, true);
+                long_buf = frame.buffer_mut().clone();
+            })
+            .expect("draw 5x2 nowrap viewport");
+        assert_eq!(long_state.buffers.active().scroll_col, 7);
+        assert_eq!(long_buf[(3, 0)].symbol(), "\u{1F1FA}\u{1F1F8}");
+        assert_eq!(long_buf[(3, 0)].bg, long_cursor_bg);
+        assert_eq!(long_buf[(4, 0)].bg, long_cursor_bg);
     }
 }
