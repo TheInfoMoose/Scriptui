@@ -528,6 +528,10 @@ mod tests {
         // 1. grapheme_display_width and line_display_width
         assert_eq!(grapheme_display_width("\u{2764}\u{FE0F}", 0, 4), 2);
         assert_eq!(grapheme_display_width("\u{1F1FA}\u{1F1F8}", 0, 4), 2);
+        assert_eq!(
+            grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4),
+            2
+        );
         assert_eq!(grapheme_display_width("e\u{0301}", 0, 4), 1);
         assert_eq!(grapheme_display_width("\u{0301}", 0, 4), 0);
         assert_eq!(grapheme_display_width("\t", 1, 4), 3);
@@ -639,5 +643,60 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn zwj_grapheme_has_literal_width_two_in_layout() {
+        assert_eq!(
+            grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4),
+            2
+        );
+        assert_eq!(line_display_width("\u{1F469}\u{200D}\u{1F4BB}Z", 4), 3);
+
+        let buf = DocumentBuffer::from_str_content("\u{1F469}\u{200D}\u{1F4BB}Z");
+
+        let fit_layout = compute_wrapped_layout(&buf, 3, true, 4);
+        assert_eq!(fit_layout.len_visual_lines(), 1);
+        assert_eq!(
+            (
+                fit_layout.visual_lines[0].char_start,
+                fit_layout.visual_lines[0].char_end
+            ),
+            (0, 4)
+        );
+
+        let wrap_layout = compute_wrapped_layout(&buf, 2, true, 4);
+        assert_eq!(wrap_layout.len_visual_lines(), 2);
+        assert_eq!(
+            (
+                wrap_layout.visual_lines[0].char_start,
+                wrap_layout.visual_lines[0].char_end
+            ),
+            (0, 3)
+        );
+        assert_eq!(
+            (
+                wrap_layout.visual_lines[1].char_start,
+                wrap_layout.visual_lines[1].char_end
+            ),
+            (3, 4)
+        );
+
+        assert_eq!(
+            fit_layout.logical_to_visual_cells(&buf, Position { line: 0, col: 3 }, 4),
+            (0, 2)
+        );
+        assert_eq!(
+            fit_layout.visual_cells_to_logical(&buf, 0, 0, 4),
+            Position { line: 0, col: 0 }
+        );
+        assert_eq!(
+            fit_layout.visual_cells_to_logical(&buf, 0, 1, 4),
+            Position { line: 0, col: 0 }
+        );
+        assert_eq!(
+            fit_layout.visual_cells_to_logical(&buf, 0, 2, 4),
+            Position { line: 0, col: 3 }
+        );
     }
 }
