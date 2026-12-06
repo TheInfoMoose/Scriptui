@@ -2,11 +2,11 @@
 id = "BUG-0064"
 type = "bug"
 title = "ensure_cursor_visible ignores wide grapheme width at right viewport edge in NOWRAP mode"
-status = "pending"
+status = "closed"
 severity = "low"
 scope_ref = "inbox"
 created_at = "2026-12-03T13:27:32Z"
-updated_at = "2026-12-03T13:28:09Z"
+updated_at = "2026-12-06T02:55:42Z"
 
 [effort]
 logged_time_minutes = 0
@@ -14,4 +14,8 @@ iteration_count = 1
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-06"
+commit = "79e800ae"
+summary = "Fixed wide-grapheme right-edge NOWRAP horizontal scroll via ensure_cursor_visible_with_width in STEP 30B"

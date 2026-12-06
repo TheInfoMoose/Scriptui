@@ -53,6 +53,11 @@ pushed = true
 external_id = "FEAT-0006"
 
 [[external_tasks]]
+external_id = "STEPS-scriptui_tui"
+title = "Completed 1 implementation step"
+status = "complete"
+
+[[external_tasks]]
 external_id = "FEAT-0005"
 title = "Ratatui split/full GFM preview pane, line-number gutter, mouse split-drag, and OSC 52 clipboard"
 status = "pending"
