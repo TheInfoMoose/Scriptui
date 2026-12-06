@@ -4,17 +4,22 @@ schema_version = 2
 id = "TASK-0137"
 type = "task"
 title = "tui"
-status = "open"
+status = "closed"
 severity = "medium"
 scope_ref = "scriptui_tui"
 created_at = "2026-12-06T01:30:17Z"
-updated_at = "2026-12-06T01:30:17Z"
+updated_at = "2026-12-06T01:36:32Z"
 source_ref = "STEP 30B"
 
 [effort]
-logged_time_minutes = 0
+logged_time_minutes = 3
 iteration_count = 1
+last_timer_session = "TASK-0137@2026-12-06T01:33:21Z"
 
 [history]
 recurrence_count = 0
-previous_fixes = []
+
+[[history.previous_fixes]]
+date = "2026-12-06"
+commit = "79e800a"
+summary = "STEP 30B: Wide-Grapheme Right-Edge `NOWRAP` Scroll & Viewport Test Hardening (`BUG-0064`, `TASK-0131`, `TASK-0132`) (phased check PASS)"
