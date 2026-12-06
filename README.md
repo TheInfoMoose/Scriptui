@@ -26,7 +26,7 @@ scriptui --version
 # scriptui 0.1.0
 ```
 
-Prebuilt binaries for Linux x86_64 (`x86_64-unknown-linux-gnu`) and macOS Apple Silicon (`aarch64-apple-darwin`) are planned for future GitHub releases and are not yet available.
+Prebuilt `.tar.gz` tarballs and `.sha256` checksums for Linux x86_64 (`x86_64-unknown-linux-gnu`) and macOS Apple Silicon (`aarch64-apple-darwin`) are published on [GitHub Releases](https://github.com/TheInfoMoose/Scriptui/releases).
 
 ## Quick Start
 
