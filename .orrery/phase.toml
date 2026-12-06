@@ -1,11 +1,19 @@
 # Written by phased-step.sh new-phase from the plan's Up Next table.
 # Regenerated every phase; edits here are lost.
-phase = "29"
+phase = "30"
 
 [[queue]]
-step = "29A"
-item = "TASK-0135"
+step = "30A"
+item = "TASK-0136"
 
 [[queue]]
-user = "29B"
+step = "30B"
+item = "TASK-0137"
+
+[[queue]]
+step = "30C"
+item = "TASK-0138"
+
+[[queue]]
+user = "30D"
 title = "Push master, tag v0.1.0, and verify GitHub Release assets"

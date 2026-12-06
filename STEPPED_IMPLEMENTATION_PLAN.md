@@ -20,7 +20,7 @@
 - **Coder (Neon Medium `/goal` -> Neon High `/boost` or Strike-1 retry)** executes one step inside `ALLOWED_FILES`. It never commits, never edits this plan or forbidden paths, and files bugs or scope lapses as **pending** Nebulous items.
 - **Two code-fault failures** on one step, or an unamendable scope lapse → the step is deferred (`phased:step_defer`: saves attempt patch, restores step files, parks the task). A step whose `PRE_GATE` fails is deferred without dispatching an agent. Deferrals exceeding `max(2, ⌈steps/3⌉)` stop the phase early.
 
-**Phase goal (Phase 29):** Re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-04` and execute the `[USER]` `v0.1.0` release cut (push `master`, create and push annotated tag `v0.1.0`, and verify GitHub Release tarballs and SHA256 checksums).
+**Phase goal (Phase 30):** Clear all remaining `v0.1.0` backlog polish items (`BUG-0064`, `BUG-0065`, `TASK-0131`, `TASK-0132`), re-stamp `CHANGELOG.md` `[0.1.0]` to `2026-12-05`, and execute the `[USER]` `v0.1.0` release cut (push `master`, create and push annotated tag `v0.1.0`, and verify GitHub Release tarballs and SHA256 checksums).
 
 **Side findings, bugs and scope lapses** become **pending neb items**, reviewed once at phase end. Every Up Next row has a neb task (`source_ref` = `STEP <ID>`); commits start with `[<TASK-ID>](<scope>)`.
 
@@ -28,8 +28,10 @@
 
 | # | Step | Command | Scope | Target Files | Waits on |
 | :---: | :--- | :---: | :--- | :--- | :--- |
-| 1 | **STEP 29A** | `/goal` | docs | `CHANGELOG.md` | — |
-| 2 | **[USER] 29B** | — | Push `master`, tag `v0.1.0`, and verify GitHub Release assets | `git tag v0.1.0`, `.github/workflows/release.yml` | STEP 29A |
+| 1 | **STEP 30A** | `/goal` | core | `crates/scriptui-core/src/layout.rs` | — |
+| 2 | **STEP 30B** | `/goal` | tui | `crates/scriptui-tui/src/viewport.rs` | — |
+| 3 | **STEP 30C** | `/goal` | docs | `README.md`, `CHANGELOG.md` | — |
+| 4 | **[USER] 30D** | — | Push `master`, tag `v0.1.0`, and verify GitHub Release assets | `git tag v0.1.0`, `.github/workflows/release.yml` | STEP 30A, STEP 30B, STEP 30C |
 
 ### Completed
 
@@ -141,6 +143,7 @@
 | **STEP 27E** | Done (`66974d2`) | `/goal` | docs | `CHANGELOG.md` |
 | **STEP 28A** | Done (`8f0d524`) | `/goal` | preview | `crates/scriptui-core/src/preview.rs` |
 | **STEP 28B** | Done (`097a8a2`) | `/goal` | docs | `CHANGELOG.md` |
+| **STEP 29A** | Done (`f06e70a`) | `/goal` | docs | `CHANGELOG.md` |
 
 ### Future phases
 
@@ -4417,6 +4420,196 @@ Halt immediately after POST_GATE exits 0 and report verification status.
 ### [USER] 29B: Push `master`, Tag `v0.1.0`, and Verify GitHub Release Assets
 
 Operator action after `STEP 29A` is committed:
+1. Optional pre-tag real-terminal verification (`TASK-0064`): run the 5 checks in `docs/functional-verification-matrix.md` (`## 5. [USER] Real-Terminal Checklist`).
+2. Push `master` and verify GitHub Actions `CI` (`.github/workflows/ci.yml`) is green.
+3. Create and push the annotated release tag:
+   ```bash
+   git tag -a v0.1.0 -m "ScripTUI v0.1.0"
+   git push origin v0.1.0
+   ```
+4. Confirm `.github/workflows/release.yml` publishes the `v0.1.0` GitHub Release with both `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` tarballs and matching `.sha256` checksum files.
+
+---
+
+## Phase 30 Step Blocks
+
+### STEP 30A: Add Literal ZWJ Display-Width Assertions in Core Layout Tests (`TASK-0131`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 30A: Add literal width-2 assertions for ZWJ grapheme cluster `"\u{1F469}\u{200D}\u{1F4BB}"` in `crates/scriptui-core/src/layout.rs` unit tests so any regression to width 4 fails `cargo test` (Advances: TASK-0131).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-core/src/layout.rs
+READ_ONLY_REFS:
+  - crates/scriptui-core/src/layout.rs:152-186 (grapheme_display_width, line_graphemes, line_display_width)
+  - crates/scriptui-core/src/layout.rs:526-642 (grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not modify production layout functions or public signatures in `crates/scriptui-core/src/layout.rs` (test-only step).
+
+[PRE_GATE]
+grep -qE 'fn grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks' crates/scriptui-core/src/layout.rs
+
+[MUTATION_SPEC]
+Goal: `scriptui-core` layout unit tests assert literal display width `2` for ZWJ emoji clusters (`"\u{1F469}\u{200D}\u{1F4BB}"`) in width measurement, soft-wrapping, and bidirectional cell mapping so a regression to width `4` fails tests directly.
+
+Contract & Behavior:
+  1. `crates/scriptui-core/src/layout.rs` (`mod tests`, Advances `TASK-0131`):
+     - In `grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks`, add a literal assertion that `grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4)` equals `2`.
+     - Add unit test `zwj_grapheme_has_literal_width_two_in_layout` verifying:
+       - `grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4) == 2` and `line_display_width("\u{1F469}\u{200D}\u{1F4BB}Z", 4) == 3`.
+       - `compute_wrapped_layout` on `"\u{1F469}\u{200D}\u{1F4BB}Z"` (`soft_wrap = true`, `tab_width = 4`) produces `1` visual line `(char_start = 0, char_end = 4)` at `viewport_width = 3`, and `2` visual lines `(0, 3)` and `(3, 4)` at `viewport_width = 2`.
+       - On that `viewport_width = 3` layout, `logical_to_visual_cells` maps `Position { line: 0, col: 3 }` (`'Z'`) to literal `(0, 2)`, and `visual_cells_to_logical` maps `(0, 0)` and `(0, 1)` to `col == 0` and `(0, 2)` to `col == 3`.
+     - Keep all production code in `crates/scriptui-core/src/layout.rs` unchanged.
+
+Must still work:
+  - All existing assertions in `grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks` and all other `scriptui-core` / `scriptui-tui` tests pass without modification.
+
+Drops: none
+
+Tests:
+  - `grapheme_layout_wraps_and_maps_vs16_flags_zwj_and_combining_marks`: adds literal `grapheme_display_width("\u{1F469}\u{200D}\u{1F4BB}", 0, 4) == 2` check -> passes under `unicode-width 0.2.0` and fails on width regression.
+  - `zwj_grapheme_has_literal_width_two_in_layout`: exercises `grapheme_display_width`, `line_display_width`, `compute_wrapped_layout` (widths `3` and `2`), `logical_to_visual_cells`, and `visual_cells_to_logical` on `"\u{1F469}\u{200D}\u{1F4BB}Z"` -> asserts literal width `2`, line width `3`, 1-line fit at width `3`, 2-line wrap at width `2`, and literal cell column `2` for `'Z'`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'fn zwj_grapheme_has_literal_width_two_in_layout' crates/scriptui-core/src/layout.rs && grep -qE 'grapheme_display_width\("\\u\{1F469\}\\u\{200D\}\\u\{1F4BB\}", 0, 4\)' crates/scriptui-core/src/layout.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 30B: Wide-Grapheme Right-Edge `NOWRAP` Scroll & Viewport Test Hardening (`BUG-0064`, `TASK-0131`, `TASK-0132`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 30B: Account for wide grapheme cursor width at the right viewport edge in `NOWRAP` horizontal scrolling (`BUG-0064`), assert literal column `2` for ZWJ rendering (`TASK-0131`), and assert styled straddle cell backgrounds in horizontal-scroll tests (`TASK-0132`) in `crates/scriptui-tui/src/viewport.rs` (Advances: BUG-0064, TASK-0131, TASK-0132).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - crates/scriptui-tui/src/viewport.rs
+READ_ONLY_REFS:
+  - crates/scriptui-tui/src/lib.rs:33-35 (re-export of ensure_cursor_visible)
+  - crates/scriptui-tui/src/viewport.rs:28-60 (ensure_cursor_visible)
+  - crates/scriptui-tui/src/viewport.rs:126-160 (render_editor_viewport follow_cursor horizontal scroll call)
+  - crates/scriptui-tui/src/viewport.rs:398-466 (right/left horizontal-scroll straddle branches and cursor styling)
+  - crates/scriptui-tui/src/viewport.rs:762-904 (viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not change the signature or width-1 semantics of `pub fn ensure_cursor_visible` (re-exported by `crates/scriptui-tui/src/lib.rs:34`).
+  - Do not alter `follow_cursor = false` horizontal-scroll behavior or `soft_wrap = true` scroll reset (`scroll_col = 0`).
+
+[PRE_GATE]
+grep -qE 'pub fn ensure_cursor_visible' crates/scriptui-tui/src/viewport.rs && grep -qE 'fn viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes' crates/scriptui-tui/src/viewport.rs
+
+[MUTATION_SPEC]
+Goal: When `soft_wrap = false` and `follow_cursor = true`, placing the cursor on a wide grapheme (`cursor_w >= 2`) at the rightmost visible column scrolls the viewport right so the full grapheme renders intact under the cursor instead of straddling into a blank `" "` cell (`BUG-0064`); viewport tests assert literal column `2` for ZWJ width (`TASK-0131`) and non-default selection background on left- and right-edge horizontal-scroll straddle cells (`TASK-0132`).
+
+Contract & Behavior:
+  1. `crates/scriptui-tui/src/viewport.rs` (Advances `BUG-0064`):
+     - Keep `pub fn ensure_cursor_visible(scroll_line: &mut usize, scroll_col: &mut usize, cursor_visual: (usize, usize), viewport_size: (usize, usize), total_visual_lines: usize, soft_wrap: bool)` with its exact signature, delegating to `pub fn ensure_cursor_visible_with_width(scroll_line: &mut usize, scroll_col: &mut usize, cursor_visual: (usize, usize), cursor_width: usize, viewport_size: (usize, usize), total_visual_lines: usize, soft_wrap: bool)` with `cursor_width = 1`.
+     - In `ensure_cursor_visible_with_width`:
+       - Preserve vertical clamping and scrolling (`*scroll_line`) and `if soft_wrap { *scroll_col = 0; }` unchanged.
+       - When `soft_wrap == false`, compute `width = viewport_width.max(1)` and `effective_cursor_w = cursor_width.max(1).min(width)`.
+       - If `cursor_visual_col < *scroll_col`, set `*scroll_col = cursor_visual_col`.
+       - Else if `cursor_visual_col.saturating_add(effective_cursor_w) > scroll_col.saturating_add(width)`, set `*scroll_col = cursor_visual_col.saturating_add(effective_cursor_w).saturating_sub(width)`.
+       - Clamping `effective_cursor_w` to `width` guarantees `*scroll_col <= cursor_visual_col` even when a width-2 grapheme is viewed in a 1-column viewport (no overshoot or oscillation).
+     - In `render_editor_viewport`, when `follow_cursor == true`, compute the primary cursor's grapheme display width `cursor_w` using the same rule used for cursor cell styling (`1` for EOL/missing line or non-tab control chars; otherwise `grapheme_display_width(g, cursor_visual.1, tab_width).max(1)`) and pass it to `ensure_cursor_visible_with_width`.
+  2. `crates/scriptui-tui/src/viewport.rs` (`viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes`, Advances `TASK-0131`):
+     - In subtest #2 (`"\u{1F469}\u{200D}\u{1F4BB}Z"`), remove the tautological `grapheme_display_width(...)` calculation for `z_x` and assert literal column `2`: `zwj_buf[(0, 0)].symbol() == "\u{1F469}\u{200D}\u{1F4BB}"`, `zwj_buf[(2, 0)].symbol() == "Z"`, and `zwj_buf[(2, 0)].bg == zwj_cursor_bg`.
+  3. `crates/scriptui-tui/src/viewport.rs` (`viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes`, Advances `TASK-0132`):
+     - In subtest #4 (`"\u{1F1FA}\u{1F1F8}\u{2764}\u{FE0F}"` at width `3` with `follow_cursor = false`), apply a full-line selection (`Selection::new(0, 4)` via `SelectionSet::from_ranges` so `head = 4` sits outside visible columns `0..3` and `1..4` and does not overwrite selection background with cursor background).
+     - Assert `selection_bg != base_bg`, where `selection_bg = rgb_to_color(hscroll_state.theme.palette.selection_bg)` and `base_bg = rgb_to_color(hscroll_state.theme.palette.background)`.
+     - At `scroll_col = 0`: assert `buf0[(0, 0)].symbol() == "\u{1F1FA}\u{1F1F8}"`, `buf0[(2, 0)].symbol() == " "`, and `buf0[(2, 0)].bg == selection_bg`.
+     - At `scroll_col = 1`: assert `buf1[(0, 0)].symbol() == " "`, `buf1[(0, 0)].bg == selection_bg`, and `buf1[(1, 0)].symbol() == "\u{2764}\u{FE0F}"`.
+
+Must still work:
+  - `pub fn ensure_cursor_visible` keeps its existing public signature and width-1 behavior.
+  - `viewport_attaches_combining_marks_and_styles_wide_char_cursor_cells` (`follow_cursor = false` right-edge straddle), `viewport_preserves_manual_scroll_when_follow_cursor_is_false`, `1x1` and `0x0` degenerate renders, and all existing `scriptui-tui` tests pass unchanged.
+
+Drops: none
+
+Tests:
+  - `nowrap_wide_cursor_at_right_edge_scrolls_to_keep_full_grapheme_visible`:
+    1. `render_editor_viewport` with `soft_wrap = false`, `line_numbers = false`, `follow_cursor = true`, `TestBackend::new(3, 2)` on `"ab\u{2764}\u{FE0F}"` with cursor at `col = 2` -> `scroll_col == 1`, `buf[(0, 0)].symbol() == "b"`, `buf[(1, 0)].symbol() == "\u{2764}\u{FE0F}"`, and both `buf[(1, 0)].bg` and `buf[(2, 0)].bg` equal `cursor_bg`.
+    2. Same `3x2` `NOWRAP` right-edge check for CJK `"ab漢"` (cursor at `col = 2`) and ZWJ `"ab\u{1F469}\u{200D}\u{1F4BB}"` (cursor at `col = 2`) -> `scroll_col == 1`, intact grapheme at `(1, 0)`, and both cursor cells `(1, 0)` and `(2, 0)` styled with `cursor_bg`.
+    3. Narrowest degenerate size `TestBackend::new(1, 1)` on `"ab\u{2764}\u{FE0F}"` with cursor at `col = 2` -> `scroll_col == 2` (clamped width-1 rule never overshoots past `cursor_visual_col`) and renders without panic.
+    4. Long-line horizontal scroll on `"abcdefghij\u{1F1FA}\u{1F1F8}xyz"` in `TestBackend::new(5, 2)` with cursor on `"\u{1F1FA}\u{1F1F8}"` (`col = 10`, `vis_col = 10`) -> `scroll_col == 7` (flag occupies cols `10..12` inside visible `7..12`), `buf[(3, 0)].symbol() == "\u{1F1FA}\u{1F1F8}"`, and `buf[(3, 0)].bg == cursor_bg` and `buf[(4, 0)].bg == cursor_bg`.
+  - `viewport_renders_and_wraps_vs16_emoji_flags_and_zwj_graphemes` (updated): literal `(2, 0)` assertion for `'Z'` after ZWJ cluster and `selection_bg` assertions on `buf0[(2, 0)].bg` and `buf1[(0, 0)].bg` with `selection_bg != base_bg`.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'pub fn ensure_cursor_visible_with_width' crates/scriptui-tui/src/viewport.rs && grep -qE 'fn nowrap_wide_cursor_at_right_edge_scrolls_to_keep_full_grapheme_visible' crates/scriptui-tui/src/viewport.rs && grep -qE 'zwj_buf\[\(2, 0\)\]' crates/scriptui-tui/src/viewport.rs && grep -qE 'buf1\[\(0, 0\)\]\.bg' crates/scriptui-tui/src/viewport.rs
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### STEP 30C: Update `README.md` Release Binary Notice & Re-Stamp `CHANGELOG.md` `[0.1.0]` Date to `2026-12-05` (`BUG-0065`)
+
+* **Recommended Command:** `/goal`
+
+```text
+[STEP_ID]
+STEP 30C: Update `README.md:29` to point to GitHub Releases for `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` prebuilt tarballs and `.sha256` checksums (`BUG-0065`), and re-stamp `CHANGELOG.md` `[0.1.0]` release date from `2026-12-04` to `2026-12-05` (Advances: BUG-0065).
+
+[SCOPE_LOCK]
+ALLOWED_FILES:
+  - README.md
+  - CHANGELOG.md
+READ_ONLY_REFS:
+  - README.md:14-35 (Installation section and prebuilt binary notice)
+  - CHANGELOG.md:1-26 (Keep a Changelog headings, [0.1.0] entry, and footer links)
+  - .github/workflows/release.yml:16-82 (release target triples and .tar.gz / .sha256 artifact names)
+FORBIDDEN_SCOPE:
+  - Any file not listed in ALLOWED_FILES.
+  - Do not modify any Rust source files, `Cargo.toml`, or `.github/workflows/*`.
+  - Do not remove or alter `## [Unreleased]`, `### Added`, any existing `[0.1.0]` feature bullet, or the `[Unreleased]` / `[0.1.0]` comparison links in `CHANGELOG.md`.
+
+[PRE_GATE]
+grep -qE 'not yet available' README.md && grep -qx '## \[0\.1\.0\] - 2026-12-04' CHANGELOG.md
+
+[MUTATION_SPEC]
+Goal: `README.md` (including the copy bundled inside `v0.1.0` tarballs by `.github/workflows/release.yml:45`) accurately links to GitHub Releases for prebuilt `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin` tarballs and `.sha256` checksums (`BUG-0065`), and `CHANGELOG.md` carries the exact `2026-12-05` release date on `## [0.1.0]`.
+
+Contract & Behavior:
+  1. `README.md` (Advances `BUG-0065`):
+     - Replace line 29 (`Prebuilt binaries for Linux x86_64 (\`x86_64-unknown-linux-gnu\`) and macOS Apple Silicon (\`aarch64-apple-darwin\`) are planned for future GitHub releases and are not yet available.`) with a sentence stating that prebuilt `.tar.gz` tarballs and `.sha256` checksums for Linux x86_64 (`x86_64-unknown-linux-gnu`) and macOS Apple Silicon (`aarch64-apple-darwin`) are published on `[GitHub Releases](https://github.com/TheInfoMoose/Scriptui/releases)`.
+     - Preserve all other sections of `README.md` unchanged.
+  2. `CHANGELOG.md`:
+     - Update heading `## [0.1.0] - 2026-12-04` to exact line `## [0.1.0] - 2026-12-05`.
+     - Preserve all other lines (`# Changelog`, `## [Unreleased]`, `### Added`, all `[0.1.0]` bullets, and footer reference links) unchanged.
+
+Must still work:
+  - `README.md` source-build instructions (`cargo install --path crates/scriptui-tui --locked`), CLI flags, keybindings, themes, and architecture table remain intact.
+  - Keep a Changelog 1.1.0 and Semantic Versioning 2.0.0 structure (`# Changelog`, `## [Unreleased]`, `## [0.1.0] - 2026-12-05`, `### Added`, footer comparison links) remains intact.
+  - Workspace base gate passes cleanly.
+
+Drops: none
+
+Tests:
+  - Docs-only step; `POST_GATE` verifies the GitHub Releases URL, both target triples, `.sha256` mention, removal of the stale `"not yet available"` text in `README.md`, exact `CHANGELOG.md` headings and `2026-12-05` release date, and the workspace base gate.
+
+[POST_GATE]
+cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && grep -qE 'https://github\.com/TheInfoMoose/Scriptui/releases' README.md && grep -qE 'x86_64-unknown-linux-gnu' README.md && grep -qE 'aarch64-apple-darwin' README.md && grep -qE '\.sha256' README.md && ! grep -qi 'not yet available' README.md && grep -qx '# Changelog' CHANGELOG.md && grep -qx '## \[Unreleased\]' CHANGELOG.md && grep -qx '## \[0\.1\.0\] - 2026-12-05' CHANGELOG.md && grep -qx '### Added' CHANGELOG.md && grep -qE '^\[0\.1\.0\]: https://github\.com/TheInfoMoose/Scriptui/releases/tag/v0\.1\.0$' CHANGELOG.md
+
+[HALT_INVARIANT]
+Halt immediately after POST_GATE exits 0 and report verification status.
+```
+
+---
+
+### [USER] 30D: Push `master`, Tag `v0.1.0`, and Verify GitHub Release Assets
+
+Operator action after `STEP 30A`, `STEP 30B`, and `STEP 30C` are committed:
 1. Optional pre-tag real-terminal verification (`TASK-0064`): run the 5 checks in `docs/functional-verification-matrix.md` (`## 5. [USER] Real-Terminal Checklist`).
 2. Push `master` and verify GitHub Actions `CI` (`.github/workflows/ci.yml`) is green.
 3. Create and push the annotated release tag:

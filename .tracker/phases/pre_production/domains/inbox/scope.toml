@@ -1371,3 +1371,10 @@ title = "docs"
 status = "closed"
 severity = "medium"
 created_at = "2026-12-04T12:19:57Z"
+
+[[items.tasks]]
+id = "TASK-0138"
+title = "docs"
+status = "open"
+severity = "medium"
+created_at = "2026-12-06T01:30:17Z"

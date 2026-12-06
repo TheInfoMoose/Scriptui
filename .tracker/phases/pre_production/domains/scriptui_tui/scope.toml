@@ -26,3 +26,10 @@ title = "Interactive command palette, inline find/replace bar, spellcheck quick-
 status = "open"
 severity = "medium"
 created_at = "2026-12-03T03:04:49Z"
+
+[[items.tasks]]
+id = "TASK-0137"
+title = "tui"
+status = "open"
+severity = "medium"
+created_at = "2026-12-06T01:30:17Z"
