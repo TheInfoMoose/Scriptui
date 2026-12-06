@@ -10,5 +10,5 @@ type = "inbox"
 path = "domains/inbox"
 
 [summary]
-total_items = 3
+total_items = 4
 completed_items = 0
